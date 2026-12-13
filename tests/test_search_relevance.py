@@ -85,6 +85,7 @@ def test_documents_and_all_strictly_exclude_ocr_images_and_support_pptx_tabs(tmp
         )
         Image.new("RGB", (200, 120), (40, 80, 160)).save(docs_dir / "screenshot_ui.png", "PNG")
 
+        c.settings.doc_ocr_images_enabled = True
         c.doc_pipeline.index_directory(docs_dir, recursive=True)
 
         # 1. All & Documents modes must NEVER return image_ocr PNG screenshots

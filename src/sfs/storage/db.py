@@ -151,6 +151,22 @@ class Database:
                 self._verify_or_store_meta(conn, "vision_model_id", self.vision_model_id)
             conn.commit()
 
+    def get_meta(self, key: str) -> str | None:
+        row = self.get_conn().execute(
+            "SELECT value FROM system_meta WHERE key = ?", (key,)
+        ).fetchone()
+        return str(row["value"]) if row is not None else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO system_meta(key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )
+
     @staticmethod
     def _verify_or_store_meta(conn: sqlite3.Connection, key: str, expected: str) -> None:
         row = conn.execute("SELECT value FROM system_meta WHERE key = ?", (key,)).fetchone()

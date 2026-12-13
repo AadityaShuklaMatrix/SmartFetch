@@ -218,6 +218,13 @@ class FoldersView(QWidget):
         self._watched_title = w_title
         counts_hdr.addWidget(w_title)
         counts_hdr.addStretch(1)
+        self._chk_ocr_images = QCheckBox("Scan text in images (OCR)")
+        self._chk_ocr_images.setChecked(bool(self.container.settings.doc_ocr_images_enabled))
+        self._chk_ocr_images.setToolTip(
+            "Off by default for faster indexing. Turn on to read text inside PNG/JPG images using Windows OCR."
+        )
+        self._chk_ocr_images.toggled.connect(self._on_toggle_ocr_images)
+        counts_hdr.addWidget(self._chk_ocr_images)
         c_lay.addLayout(counts_hdr)
 
         # Existing live status labels are retained for compatibility and hidden in the denser table layout.
@@ -342,6 +349,18 @@ class FoldersView(QWidget):
         super().resizeEvent(event)
         if hasattr(self, "_rail_wrap"):
             self._rail_wrap.setVisible(event.size().width() >= 1040)
+
+    def _on_toggle_ocr_images(self, checked: bool) -> None:
+        self.container.settings.doc_ocr_images_enabled = bool(checked)
+        self.container.db.set_meta("doc_ocr_images_enabled", "1" if checked else "0")
+        if checked:
+            self._show_banner(
+                "Image OCR enabled — click Re-sync All Folders to scan text inside existing PNG/JPG files."
+            )
+        else:
+            self._show_banner(
+                "Image OCR disabled — PNG/JPG files will be skipped during document indexing for faster speed."
+            )
 
     def _show_banner(self, text: str, *, is_error: bool = False) -> None:
         self._banner_text.setText(text)
@@ -593,8 +612,10 @@ class FoldersView(QWidget):
         self._show_banner(message, is_error=True)
 
     def _emit_busy_state(self) -> None:
-        photo_busy = bool(self._active_photo_workers)
-        doc_busy = bool(self._active_doc_workers)
+        p_status = self.container.pipeline.get_status()
+        d_status = self.container.doc_pipeline.get_status()
+        photo_busy = bool(self._active_photo_workers) or bool(p_status.current_file) or p_status.queued > 0
+        doc_busy = bool(self._active_doc_workers) or bool(d_status.indexing)
         rec_busy = self._reconcile_worker is not None
 
         if rec_busy:
@@ -926,6 +947,7 @@ class FoldersView(QWidget):
         else:
             self._summary_sync._value_label.setText("Never")
         self._refresh_row_statuses()
+        self._emit_busy_state()
 
     def _toggle_pause_photos(self) -> None:
         if self.container.pipeline.is_paused:
@@ -1135,6 +1157,8 @@ class FoldersView(QWidget):
     def reconcile_all(self) -> None:
         if self._reconcile_worker is not None:
             return
+        self.container.pipeline.resume()
+        self.container.doc_pipeline.resume()
         self._last_sync_error = None
         self._root_errors.clear()
         self._btn_resync.setEnabled(False)

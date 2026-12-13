@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
@@ -20,8 +21,10 @@ from PySide6.QtWidgets import (
 from sfs.__version__ import APP_NAME, __version__
 from sfs.container import SfsContainer
 from sfs.desktop.about_dialog import AboutDialog
+from sfs.desktop.onboarding_dialog import SpotlightGuideOverlay
 from sfs.desktop.design import (
     COLORS,
+    DARK_COLORS,
     SPACE,
     EmptyState,
     FeedbackBanner,
@@ -29,12 +32,14 @@ from sfs.desktop.design import (
     NavItemButton,
     StatusBadge,
     build_stylesheet,
+    detect_system_theme,
     fluent_pixmap,
     make_app_icon,
 )
 from sfs.desktop.views.find_view import FindView
 from sfs.desktop.views.folders_view import FoldersView
 from sfs.desktop.views.home_view import HomeView
+from sfs.desktop.views.settings_view import SettingsView
 from sfs.desktop.workers import IdleModelManager
 
 logger = logging.getLogger(__name__)
@@ -43,7 +48,7 @@ _PAGE_TITLES: dict[str, str] = {
     "home": "Home",
     "collections": "Collections",
     "folders": "Folder Watch",
-    "organize": "Organize",
+    "settings": "Settings",
 }
 
 # (key, label, fluent icon) grouped into navigation sections; a str entry starts a new labelled group
@@ -53,7 +58,7 @@ _NAV_LAYOUT: list[tuple[str, str, str] | str] = [
     ("collections", "Collections", "collections"),
     "Manage",
     ("folders", "Folder Watch", "folder_watch"),
-    ("organize", "Organize", "organize"),
+    ("settings", "Settings", "organize"),
 ]
 
 SIDEBAR_WIDTH = 224
@@ -193,20 +198,26 @@ class SmartVaultWindow(QMainWindow):
                 lambda: self.navigate_to("folders"),
             ),
         )
-        self._register_page(
-            "organize",
-            _PhasePlaceholderView(
-                "organize",
-                "Smart Sort (Organize) — Coming Soon",
-                "Privacy-first natural-language folder organization is coming soon.",
-                lambda: self.navigate_to("folders"),
-            ),
-        )
+        self.settings_view = SettingsView(self.container)
+        self.settings_view.theme_changed.connect(lambda mode: self.apply_theme(mode, persist=True))
+        self.settings_view.ocr_toggled.connect(self._sync_ocr_checkbox_in_folders)
+        self.settings_view.guide_requested.connect(self.show_onboarding_dialog)
+        self._register_page("settings", self.settings_view)
 
         self._install_shortcuts()
+        self._theme_preference = self.container.db.get_meta("ui_theme") or "system"
+        self.apply_theme(self._theme_preference, persist=False)
+        try:
+            app = QGuiApplication.instance()
+            if app is not None:
+                app.styleHints().colorSchemeChanged.connect(self._on_system_theme_changed)
+        except Exception:
+            logger.debug("Could not connect system colorSchemeChanged signal", exc_info=True)
+
         self.navigate_to("home")
         self.refresh_counts()
         self._apply_responsive_layout(self.width())
+        self._maybe_schedule_onboarding()
 
     # ------------------------------------------------------------------
     # Shell construction
@@ -316,17 +327,23 @@ class SmartVaultWindow(QMainWindow):
         c_lay.addStretch(1)
 
         self._status_pill = StatusBadge("Warming up...", state="loading")
+        self._theme_btn = QPushButton("Theme")
+        self._theme_btn.setObjectName("AboutVersionButton")
+        self._theme_btn.setFixedHeight(32)
+        self._theme_btn.setToolTip("Switch between Light and Dark mode (follows Windows theme by default)")
+        self._theme_btn.setAccessibleName("Toggle theme")
+        self._theme_btn.clicked.connect(self.toggle_theme)
+
+        self._guide_btn = QPushButton("Guide")
+        self._guide_btn.setObjectName("AboutVersionButton")
+        self._guide_btn.setFixedHeight(32)
+        self._guide_btn.setToolTip(f"Open {APP_NAME} Quick-Start Tutorial")
+        self._guide_btn.setAccessibleName("Open tutorial guide")
+        self._guide_btn.clicked.connect(self.show_onboarding_dialog)
+
         self._about_btn = QPushButton(f"v{__version__}")
         self._about_btn.setObjectName("AboutVersionButton")
         self._about_btn.setFixedHeight(32)
-        self._about_btn.setStyleSheet(
-            f"QPushButton#AboutVersionButton {{"
-            f" background: {COLORS.surface}; color: {COLORS.text_secondary};"
-            f" border: 1px solid {COLORS.border}; border-radius: 8px;"
-            f" padding: 0 10px; font-weight: 600; font-size: 12px; }}"
-            f"QPushButton#AboutVersionButton:hover {{"
-            f" background: {COLORS.bg}; color: {COLORS.text_primary}; }}"
-        )
         self._about_btn.setToolTip(f"About {APP_NAME}, Logs & Updates")
         self._about_btn.setAccessibleName(f"About {APP_NAME}")
         self._about_btn.clicked.connect(self.show_about_dialog)
@@ -337,8 +354,74 @@ class SmartVaultWindow(QMainWindow):
         tb_lay.addWidget(crumb_box, 1)
         tb_lay.addSpacing(SPACE.sm)
         tb_lay.addWidget(self._status_pill)
+        tb_lay.addWidget(self._theme_btn)
+        tb_lay.addWidget(self._guide_btn)
         tb_lay.addWidget(self._about_btn)
         return top_bar
+
+    def apply_theme(self, mode: str = "system", *, persist: bool = True) -> str:
+        """Apply 'system', 'light', or 'dark' theme and return the resolved theme name."""
+        self._theme_preference = mode if mode in ("system", "light", "dark") else "system"
+        resolved = detect_system_theme() if self._theme_preference == "system" else self._theme_preference
+        self._resolved_theme = resolved
+        self.setStyleSheet(build_stylesheet(resolved))
+        c = DARK_COLORS if resolved == "dark" else COLORS
+        btn_style = (
+            f"QPushButton#AboutVersionButton {{"
+            f" background: {c.surface}; color: {c.text_secondary};"
+            f" border: 1px solid {c.border}; border-radius: 8px;"
+            f" padding: 0 10px; font-weight: 600; font-size: 12px; }}"
+            f"QPushButton#AboutVersionButton:hover {{"
+            f" background: {c.hover}; color: {c.text_primary}; }}"
+        )
+        for btn in (self._theme_btn, self._guide_btn, self._about_btn):
+            btn.setStyleSheet(btn_style)
+        self._theme_btn.setText("Dark" if resolved == "light" else "Light")
+        if persist:
+            self.container.db.set_meta("ui_theme", self._theme_preference)
+        if hasattr(self, "settings_view"):
+            self.settings_view.sync_from_state()
+        return resolved
+
+    def _sync_ocr_checkbox_in_folders(self, checked: bool) -> None:
+        if hasattr(self, "folders_view") and hasattr(self.folders_view, "_chk_ocr_images"):
+            chk = self.folders_view._chk_ocr_images
+            chk.blockSignals(True)
+            chk.setChecked(bool(checked))
+            chk.blockSignals(False)
+
+    def toggle_theme(self) -> None:
+        next_mode = "dark" if getattr(self, "_resolved_theme", "light") == "light" else "light"
+        self.apply_theme(next_mode, persist=True)
+
+    def _on_system_theme_changed(self, *_args) -> None:
+        if getattr(self, "_theme_preference", "system") == "system":
+            self.apply_theme("system", persist=False)
+
+    def _maybe_schedule_onboarding(self) -> None:
+        if os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
+            return
+        if self.container.db.get_meta("onboarding_completed") == "1":
+            return
+        QTimer.singleShot(250, self.show_onboarding_dialog)
+
+    def show_onboarding_dialog(self) -> SpotlightGuideOverlay:
+        existing = getattr(self, "_guide_overlay", None)
+        if existing is not None and existing.isVisible():
+            existing.raise_()
+            return existing
+        overlay = SpotlightGuideOverlay(self)
+        self._guide_overlay = overlay
+        overlay.finished.connect(self._on_onboarding_finished)
+        overlay.show()
+        overlay.raise_()
+        return overlay
+
+    def _on_onboarding_finished(self, completed: bool) -> None:
+        self._guide_overlay = None
+        self.container.db.set_meta("onboarding_completed", "1")
+        if completed and not self.container.root_repo.list_roots() and not self.container.doc_root_repo.list_roots():
+            self.navigate_to("folders")
 
     def show_about_dialog(self) -> None:
         dlg = AboutDialog(self.container.settings.data_dir, self)

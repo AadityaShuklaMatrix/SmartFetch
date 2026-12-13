@@ -320,3 +320,90 @@ def test_doc_pipeline_surfaces_embedder_load_failure_instead_of_swallowing(tmp_p
         assert failing.calls == 1
     finally:
         container.close()
+
+
+def test_image_ocr_is_optional_and_off_by_default(tmp_path: Path) -> None:
+    """PNG/JPG files are skipped by DocIndexingPipeline by default and indexed when doc_ocr_images_enabled=True."""
+    from PIL import Image
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    (docs_dir / "note.txt").write_text("Quarterly budget summary.\n", encoding="utf-8")
+    Image.new("RGB", (120, 80), color=(240, 240, 240)).save(docs_dir / "receipt.png")
+
+    class _FakeOcr:
+        is_available = True
+
+        def ocr_image(self, img) -> str:
+            return "Receipt total 420 rupees"
+
+    settings = Settings(data_dir=tmp_path / "data", models_dir=tmp_path / "models")
+    assert settings.doc_ocr_images_enabled is False
+    container = SfsContainer(
+        settings=settings,
+        vision_embedder=CountingVisionEmbedder(),
+        text_embedder=MockTextEmbedder(),
+        ocr_backend=_FakeOcr(),  # type: ignore[arg-type]
+    )
+    try:
+        summary_off = container.doc_pipeline.index_directory(docs_dir)
+        assert summary_off["total"] == 1
+        assert summary_off["indexed"] == 1
+
+        container.settings.doc_ocr_images_enabled = True
+        summary_on = container.doc_pipeline.index_directory(docs_dir)
+        assert summary_on["total"] == 2
+        assert summary_on["indexed"] == 1
+        hits = container.doc_search_engine.search("420 rupees")
+        assert any(h.filename == "receipt.png" for h in hits)
+    finally:
+        container.close()
+
+
+def test_doc_reconcile_tracks_full_path_and_surfaces_model_load_error(tmp_path: Path) -> None:
+    """Regression: reconcile_root must store full path in _current_file and propagate ModelLoadError."""
+    from sfs.docs.pipeline import ModelLoadError
+
+    seen_current_files: list[str | None] = []
+
+    class _SpyTextEmbedder(MockTextEmbedder):
+        def __init__(self, pipeline_ref) -> None:
+            super().__init__()
+            self._pipeline_ref = pipeline_ref
+            self.fail_next = False
+
+        def embed_documents(self, texts):
+            seen_current_files.append(self._pipeline_ref()._current_file)
+            if self.fail_next:
+                raise RuntimeError("reconcile model failure")
+            return super().embed_documents(texts)
+
+    holder: list = []
+    spy = _SpyTextEmbedder(lambda: holder[0])
+    settings = Settings(data_dir=tmp_path / "data", models_dir=tmp_path / "models")
+    container = SfsContainer(
+        settings=settings,
+        vision_embedder=CountingVisionEmbedder(),
+        text_embedder=spy,
+        ocr_backend=NoOpOcrBackend(),
+    )
+    holder.append(container.doc_pipeline)
+    try:
+        docs_dir = tmp_path / "docs"
+        docs_dir.mkdir()
+        f1 = docs_dir / "alpha.txt"
+        f1.write_text("Alpha document text.\n", encoding="utf-8")
+        root = container.doc_root_repo.add_root(str(docs_dir), recursive=True)
+
+        container.doc_pipeline.reconcile_root(root.id, docs_dir, recursive=True)
+        assert seen_current_files and seen_current_files[0] == str(f1)
+        assert container.doc_pipeline.get_status().indexing is False
+
+        f2 = docs_dir / "beta.txt"
+        f2.write_text("Beta document text.\n", encoding="utf-8")
+        spy.fail_next = True
+        with pytest.raises(ModelLoadError, match="reconcile model failure"):
+            container.doc_pipeline.reconcile_root(root.id, docs_dir, recursive=True)
+        assert container.doc_pipeline.get_status().indexing is False
+    finally:
+        container.close()

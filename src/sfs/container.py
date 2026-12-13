@@ -12,6 +12,7 @@ from sfs.ingestion.pipeline import IndexingPipeline
 from sfs.models.base import VisionEmbedder
 from sfs.models.vision_clip import MobileClipVisionEmbedder
 from sfs.platform.base import PlatformAdapter
+from sfs.platform.resources import apply_resource_profile
 from sfs.platform.windows import get_platform_adapter
 from sfs.search.engine import SearchEngine
 from sfs.storage.db import Database
@@ -39,6 +40,7 @@ class SfsContainer:
         on_watcher_event: EventCallback | None = None,
     ) -> None:
         self.settings = settings or Settings()
+        self.resource_profile = apply_resource_profile(self.settings)
         self.settings.ensure_dirs()
         self.platform = platform or get_platform_adapter()
 
@@ -63,6 +65,13 @@ class SfsContainer:
             vision_model_id=self.vision_embedder.model_id,
             doc_dim=self.text_embedder.dim,
         )
+        saved_ocr = self.db.get_meta("doc_ocr_images_enabled")
+        if saved_ocr is not None:
+            self.settings.doc_ocr_images_enabled = saved_ocr == "1"
+        saved_profile = self.db.get_meta("resource_profile")
+        if saved_profile in ("auto", "light", "balanced", "performance"):
+            self.settings.resource_profile = saved_profile
+            self.resource_profile = apply_resource_profile(self.settings, force=True)
         self.root_repo = WatchRootRepository(self.db)
         self.file_repo = FileRepository(self.db)
         self.search_repo = SearchRepository(self.db)

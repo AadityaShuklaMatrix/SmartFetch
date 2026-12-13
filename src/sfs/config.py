@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     doc_min_semantic_similarity: float = 0.62
     # OCR pages with only short headers/footers as well as completely scanned pages.
     doc_pdf_ocr_min_chars: int = 80
+    doc_ocr_images_enabled: bool = False
     supported_doc_exts: set[str] = Field(
         default_factory=lambda: {".pdf", ".docx", ".pptx", ".txt", ".md", ".csv", ".tsv", ".json", ".log"}
     )
@@ -53,6 +54,7 @@ class Settings(BaseSettings):
     )
 
     # Indexing batching, near-duplicate skip, & two-stage binary search
+    resource_profile: str = "auto"
     ingest_batch_size: int = 32
     low_memory_mode: bool = True
     preload_models_on_startup: bool = False

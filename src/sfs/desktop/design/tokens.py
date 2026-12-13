@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import sys
+from typing import Literal
 
-from PySide6.QtGui import QFont, QFontDatabase
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 
 
 @dataclass(frozen=True)
@@ -117,6 +120,63 @@ TYPOGRAPHY = TypographyTokens()
 SPACE = SpacingTokens()
 RADIUS = RadiusTokens()
 DIMS = DimensionTokens()
+
+
+def detect_system_theme() -> Literal["light", "dark"]:
+    """Detect Windows light/dark app theme via Registry, falling back to Qt styleHints."""
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+                return "light" if int(val) != 0 else "dark"
+        except Exception:
+            pass
+    try:
+        app = QGuiApplication.instance()
+        if app is not None and app.styleHints().colorScheme() == Qt.ColorScheme.Dark:
+            return "dark"
+    except Exception:
+        pass
+    return "light"
+
+
+DARK_COLORS = ColorTokens(
+    primary="#3B82F6",
+    primary_hover="#60A5FA",
+    primary_pressed="#2563EB",
+    primary_soft="#172554",
+    primary_border="#1D4ED8",
+    primary_disabled="#1E3A8A",
+    focus_ring="#60A5FA",
+    bg="#0B1120",
+    sidebar="#0F172A",
+    surface="#111827",
+    surface_subtle="#1E293B",
+    hover="#1E293B",
+    pressed="#334155",
+    text_primary="#F8FAFC",
+    text_secondary="#94A3B8",
+    text_body_muted="#CBD5E1",
+    text_on_primary="#FFFFFF",
+    text_disabled="#64748B",
+    border="#1E293B",
+    border_strong="#334155",
+    success="#4ADE80",
+    success_soft="#052E16",
+    success_border="#166534",
+    warning="#FBBF24",
+    warning_soft="#451A03",
+    warning_border="#92400E",
+    error="#F87171",
+    error_text="#FCA5A5",
+    error_soft="#450A0A",
+    error_border="#991B1B",
+)
 
 
 def resolve_ui_font_family() -> str:

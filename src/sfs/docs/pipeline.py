@@ -95,7 +95,9 @@ class DocIndexingPipeline:
 
     @property
     def all_supported_exts(self) -> set[str]:
-        return self.settings.supported_doc_exts | self.settings.supported_ocr_image_exts
+        if self.settings.doc_ocr_images_enabled:
+            return self.settings.supported_doc_exts | self.settings.supported_ocr_image_exts
+        return set(self.settings.supported_doc_exts)
 
     def is_supported_file(self, path: Path) -> bool:
         return path.suffix.lower() in self.all_supported_exts
@@ -162,7 +164,7 @@ class DocIndexingPipeline:
                 if self._wait_if_paused(root_rec.id):
                     summary["cancelled"] = 1
                     break
-                self._current_file = fpath.name
+                self._current_file = str(fpath)
                 outcome = "skipped"
                 try:
                     outcome = self._index_one(fpath, root_id=root_rec.id, force=force)
@@ -416,32 +418,45 @@ class DocIndexingPipeline:
         # Index any genuinely new or modified documents
         if to_index:
             with self._lock:
+                self._active_runs += 1
                 self._indexing = True
-                self._processed = 0
-                self._total_to_index = len(to_index)
+                self._total_to_index += len(to_index)
+                if self._active_runs == 1:
+                    self._processed = 0
+                    self._current_file = None
             try:
                 for idx, fpath in enumerate(to_index, start=1):
                     if self._wait_if_paused(root_id):
                         break
-                    self._current_file = fpath.name
+                    self._current_file = str(fpath)
                     try:
                         outcome = self._index_one(fpath, root_id=root_id, force=True)
                         if outcome == "cancelled":
                             break
                         if outcome in summary:
                             summary[outcome] += 1
+                    except ModelLoadError:
+                        raise
                     except Exception:
+                        logger.exception("Document reconciliation failed for %s", fpath)
                         summary["failed"] += 1
                     finally:
-                        self._processed = idx
+                        with self._lock:
+                            self._processed += 1
             finally:
-                self._indexing = False
-                self._current_file = None
-                self._total_to_index = 0
                 if self.is_root_cancelled(root_id):
                     self.doc_repo.delete_files_for_root(root_id)
                     self.doc_repo.gc_all_orphan_contents()
-                if self.settings.low_memory_mode:
+                should_unload = False
+                with self._lock:
+                    self._active_runs = max(0, self._active_runs - 1)
+                    if self._active_runs == 0:
+                        self._indexing = False
+                        self._current_file = None
+                        self._total_to_index = 0
+                        self._processed = 0
+                        should_unload = self.settings.low_memory_mode
+                if should_unload:
                     self.text_embedder.unload()
 
         return summary

@@ -2,22 +2,60 @@
 
 from __future__ import annotations
 
-from sfs.desktop.design.tokens import COLORS, RADIUS, TYPOGRAPHY
+from typing import Literal
+
+from sfs.desktop.design.tokens import COLORS, DARK_COLORS, RADIUS, TYPOGRAPHY, detect_system_theme
 
 
-def build_stylesheet() -> str:
-    """Return the complete SmartVault light Fluent 2 / Linear-inspired QSS stylesheet."""
-    c = COLORS
+def build_stylesheet(theme: Literal["light", "dark"] | None = None) -> str:
+    """Return the complete SmartVault Fluent 2 / Linear-inspired QSS stylesheet (light or dark)."""
+    resolved = detect_system_theme() if theme is None else theme
+    c = DARK_COLORS if resolved == "dark" else COLORS
     t = TYPOGRAPHY
     r = RADIUS
 
     return f"""
-QMainWindow, QWidget#MainCentral, QDialog#ConfirmDialog {{
+QMainWindow, QWidget#MainCentral, QDialog#ConfirmDialog, QDialog#OnboardingDialog {{
     background-color: {c.bg};
     color: {c.text_primary};
     font-family: {t.font_stack};
     font-size: {t.body.size_px}px;
     font-weight: {t.body.weight};
+}}
+
+QLabel, QCheckBox {{
+    color: {c.text_primary};
+    background-color: transparent;
+}}
+
+QComboBox {{
+    background-color: {c.surface_subtle};
+    color: {c.text_primary};
+    border: 1px solid {c.border_strong};
+    border-radius: {r.sm}px;
+    padding: 6px 10px;
+}}
+QComboBox:hover {{
+    border-color: {c.primary};
+}}
+QComboBox QAbstractItemView {{
+    background-color: {c.surface};
+    color: {c.text_primary};
+    border: 1px solid {c.border_strong};
+    selection-background-color: {c.primary_soft};
+    selection-color: {c.text_primary};
+}}
+
+QPushButton {{
+    color: {c.text_primary};
+    background-color: {c.surface_subtle};
+    border: 1px solid {c.border_strong};
+    border-radius: {r.sm}px;
+    padding: 6px 12px;
+}}
+QPushButton:hover {{
+    background-color: {c.hover};
+    border-color: {c.primary};
 }}
 
 QToolTip {{

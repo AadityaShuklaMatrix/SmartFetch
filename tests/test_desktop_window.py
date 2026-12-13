@@ -1007,9 +1007,10 @@ def test_publish_labels_documents_folder_watch_and_coming_soon_tabs(qapp, test_c
         col_texts = " ".join(lbl.text() for lbl in win._page_widgets["collections"].findChildren(QLabel))
         assert "Coming Soon" in col_texts
 
-        win.navigate_to("organize")
-        org_texts = " ".join(lbl.text() for lbl in win._page_widgets["organize"].findChildren(QLabel))
-        assert "Coming Soon" in org_texts
+        win.navigate_to("settings")
+        set_texts = " ".join(lbl.text() for lbl in win._page_widgets["settings"].findChildren(QLabel))
+        assert "Settings" in set_texts
+        assert "Resource Profile" in set_texts or "Indexing Resource Management" in set_texts
     finally:
         win.close()
 
@@ -1217,5 +1218,147 @@ def test_folder_watch_removal_confirmation_cancel_and_confirm_preserves_source_f
         assert not fv._btn_remove.isEnabled()
         assert source_file.exists()
         assert source_file.read_text(encoding="utf-8") == "Annual tax summary 2026."
+    finally:
+        win.close()
+
+
+def test_folders_view_busy_state_syncs_with_live_doc_indexing_and_row_status(
+    qapp, window_container, tmp_path: Path
+) -> None:
+    """Regression: background doc indexing (e.g. startup reconcile) must sync both row badge and top-bar pill."""
+    win = SmartVaultWindow(window_container)
+    try:
+        win.navigate_to("folders")
+        fv = win.folders_view
+
+        docs_dir = tmp_path / "WatchDocs"
+        docs_dir.mkdir()
+        doc_file = docs_dir / "lecture.txt"
+        doc_file.write_text("Distributed systems lecture notes.\n", encoding="utf-8")
+        window_container.doc_root_repo.add_root(str(docs_dir))
+        fv.refresh_lists()
+
+        emitted: list[tuple[bool, str]] = []
+        fv.busy_changed.connect(lambda busy, label: emitted.append((busy, label)))
+
+        # Simulate background startup reconciliation running inside doc_pipeline (no FoldersView worker)
+        window_container.doc_pipeline._indexing = True
+        window_container.doc_pipeline._current_file = str(doc_file)
+        window_container.doc_pipeline._total_to_index = 5
+        window_container.doc_pipeline._processed = 2
+        fv._update_count_labels()
+
+        row = fv._folder_list.itemWidget(fv._folder_list.item(0))
+        assert row is not None
+        assert row._status_badge.text() == "Indexing..."
+        assert emitted and emitted[-1] == (True, "Indexing Docs...")
+
+        # Once background indexing finishes, both revert cleanly to Ready
+        window_container.doc_pipeline._indexing = False
+        window_container.doc_pipeline._current_file = None
+        window_container.doc_pipeline._total_to_index = 0
+        window_container.doc_pipeline._processed = 0
+        fv._update_count_labels()
+        assert emitted[-1] == (False, "Ready")
+    finally:
+        win.close()
+
+
+def test_theme_follows_system_and_toggles_between_light_and_dark(qapp, window_container) -> None:
+    """Theme supports both light and dark stylesheets and persists user toggle in system_meta."""
+    from sfs.desktop.design import COLORS, DARK_COLORS
+
+    win = SmartVaultWindow(window_container)
+    try:
+        assert win.apply_theme("dark") == "dark"
+        assert DARK_COLORS.bg in win.styleSheet()
+        assert window_container.db.get_meta("ui_theme") == "dark"
+
+        assert win.apply_theme("light") == "light"
+        assert COLORS.bg in win.styleSheet()
+        assert window_container.db.get_meta("ui_theme") == "light"
+
+        win.toggle_theme()
+        assert win._resolved_theme == "dark"
+    finally:
+        win.close()
+
+
+def test_onboarding_tutorial_steps_cover_folders_ocr_modes_and_filters(qapp, window_container) -> None:
+    """Spotlight visual guide welcomes the user, switches pages, and highlights real target widgets."""
+    win = SmartVaultWindow(window_container)
+    try:
+        win.show()
+        qapp.processEvents()
+        overlay = win.show_onboarding_dialog()
+        qapp.processEvents()
+
+        assert overlay.step_count == 6
+        assert overlay.current_step == 0
+        assert overlay.highlight_rect is None  # Welcome step dims the whole window with no cutout
+
+        # Step 1 -> Folder Watch (+ Add Folder highlighted)
+        overlay.go_next()
+        qapp.processEvents()
+        assert overlay.current_step == 1
+        assert overlay.highlight_rect is not None
+
+        # Step 2 -> Folder Watch (OCR checkbox highlighted)
+        overlay.go_next()
+        qapp.processEvents()
+        assert overlay.current_step == 2
+        assert "ocr" in overlay._body_lbl.text().lower()
+        assert "background" in overlay._body_lbl.text().lower()
+        assert overlay.highlight_rect is not None
+
+        # Step 3 -> Home (Filename vs What was in the file)
+        overlay.go_next()
+        qapp.processEvents()
+        assert "filename" in overlay._body_lbl.text().lower()
+        assert "what was in the file" in overlay._body_lbl.text().lower()
+
+        # Step 4 -> Home (Filters), Step 5 -> Settings (Resource Profile)
+        overlay.go_next()
+        qapp.processEvents()
+        assert "filter" in overlay._title_lbl.text().lower()
+        overlay.go_next()
+        qapp.processEvents()
+        assert "settings" in overlay._title_lbl.text().lower()
+
+        # Finish marks onboarding_completed = "1"
+        overlay.go_next()
+        qapp.processEvents()
+        assert window_container.db.get_meta("onboarding_completed") == "1"
+    finally:
+        win.close()
+
+
+def test_settings_tab_updates_theme_resource_profile_and_ocr(qapp, window_container) -> None:
+    """Settings tab replaces Organize and persists theme, resource profile, and OCR toggle."""
+    win = SmartVaultWindow(window_container)
+    try:
+        assert "settings" in win._nav_buttons
+        assert "organize" not in win._nav_buttons
+        win.navigate_to("settings")
+        sv = win.settings_view
+
+        # Switch resource profile to 'light'
+        idx_light = sv._profile_combo.findData("light")
+        sv._profile_combo.setCurrentIndex(idx_light)
+        assert window_container.settings.resource_profile == "light"
+        assert window_container.settings.ingest_batch_size == 8
+        assert window_container.db.get_meta("resource_profile") == "light"
+
+        # Switch theme to 'dark'
+        idx_dark = sv._theme_combo.findData("dark")
+        sv._theme_combo.setCurrentIndex(idx_dark)
+        assert win._resolved_theme == "dark"
+        assert window_container.db.get_meta("ui_theme") == "dark"
+
+        # Toggle OCR on and verify Folder Watch checkbox stays in sync
+        sv._chk_ocr.setChecked(True)
+        assert window_container.settings.doc_ocr_images_enabled is True
+        assert window_container.db.get_meta("doc_ocr_images_enabled") == "1"
+        assert win.folders_view._chk_ocr_images.isChecked() is True
     finally:
         win.close()

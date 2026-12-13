@@ -25,17 +25,20 @@ from sfs.desktop.design.icons import (
 from sfs.desktop.design.stylesheet import build_stylesheet
 from sfs.desktop.design.tokens import (
     COLORS,
+    DARK_COLORS,
     DIMS,
     RADIUS,
     SPACE,
     TYPOGRAPHY,
     contrast_ratio,
+    detect_system_theme,
     make_font,
     resolve_ui_font_family,
 )
 
 __all__ = [
     "COLORS",
+    "DARK_COLORS",
     "DIMS",
     "RADIUS",
     "SPACE",
@@ -56,6 +59,7 @@ __all__ = [
     "available_icon_names",
     "build_stylesheet",
     "contrast_ratio",
+    "detect_system_theme",
     "fluent_icon",
     "fluent_pixmap",
     "make_app_icon",

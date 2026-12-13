@@ -139,6 +139,7 @@ def test_empty_ocr_image_is_not_re_ocred_on_startup_reconcile(tmp_path: Path) ->
         ocr_backend=ocr,
     )
     try:
+        container.settings.doc_ocr_images_enabled = True
         first = container.doc_pipeline.index_directory(docs_dir)
         assert first["indexed"] == 1
         assert first["empty"] == 1
@@ -182,3 +183,32 @@ def test_photo_reconcile_skips_unchanged_files_without_calling_index_file(
         assert index_file_calls["count"] == 0
     finally:
         container.close()
+
+
+def test_resource_profile_adapts_for_4gb_low_power_pc_and_respects_overrides(tmp_path: Path) -> None:
+    """4 GB / 2-core PCs get the 'light' profile automatically, while explicit overrides are respected."""
+    from sfs.platform.resources import apply_resource_profile, choose_resource_profile
+
+    light = choose_resource_profile(total_ram_gb=4.0, cpu_cores=2)
+    assert light.name == "light"
+    assert light.ingest_batch_size == 8
+    assert light.idle_unload_seconds == 30.0
+    assert light.doc_max_chunks_per_file == 40
+
+    balanced = choose_resource_profile(total_ram_gb=8.0, cpu_cores=4)
+    assert balanced.name == "balanced"
+    assert balanced.ingest_batch_size == 16
+
+    perf = choose_resource_profile(total_ram_gb=16.0, cpu_cores=8)
+    assert perf.name == "performance"
+    assert perf.ingest_batch_size == 32
+
+    s_auto = Settings(data_dir=tmp_path / "d1", models_dir=tmp_path / "m1")
+    apply_resource_profile(s_auto, profile=light)
+    assert s_auto.ingest_batch_size == 8
+    assert s_auto.idle_unload_seconds == 30.0
+
+    # Explicit user override is never clobbered
+    s_override = Settings(data_dir=tmp_path / "d2", models_dir=tmp_path / "m2", ingest_batch_size=4)
+    apply_resource_profile(s_override, profile=light)
+    assert s_override.ingest_batch_size == 4
