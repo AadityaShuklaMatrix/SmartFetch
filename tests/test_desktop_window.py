@@ -1506,3 +1506,48 @@ def test_folder_watch_tab_switch_stays_fast_with_10k_rows(
         assert elapsed_ms < 500.0, f"Folder Watch tab switch with 10k rows took {elapsed_ms:.1f}ms"
     finally:
         win.close()
+
+
+def test_unified_frameless_top_bar_controls(qapp, window_container) -> None:
+    """Window uses a unified frameless top bar with integrated minimize/maximize/close controls."""
+    win = SmartVaultWindow(window_container)
+    try:
+        assert bool(win.windowFlags() & Qt.WindowType.FramelessWindowHint)
+        assert win._btn_minimize.toolTip() == "Minimize"
+        assert win._btn_maximize.toolTip() == "Maximize"
+        assert win._btn_close.toolTip() == "Close"
+
+        win._toggle_maximize()
+        qapp.processEvents()
+        assert win.isMaximized()
+        assert win._btn_maximize.toolTip() == "Restore"
+
+        win._toggle_maximize()
+        qapp.processEvents()
+        assert not win.isMaximized()
+        assert win._btn_maximize.toolTip() == "Maximize"
+    finally:
+        win.close()
+
+
+def test_theme_toggle_updates_nav_icons_and_single_font_family(qapp, window_container) -> None:
+    """Theme changes refresh nav/view icons, and the whole app uses one single resolved UI font."""
+    from sfs.desktop.design.tokens import resolve_ui_font_family
+
+    win = SmartVaultWindow(window_container)
+    try:
+        expected_family = resolve_ui_font_family()
+        assert qapp.font().family() == expected_family
+        assert f'font-family: "{expected_family}"' in win.styleSheet()
+
+        win.apply_theme("dark", persist=False)
+        for btn, _icon in win._nav_buttons.values():
+            assert btn._theme == "dark"
+        assert win.home_view._resolved_theme == "dark"
+
+        win.apply_theme("light", persist=False)
+        for btn, _icon in win._nav_buttons.values():
+            assert btn._theme == "light"
+        assert win.home_view._resolved_theme == "light"
+    finally:
+        win.close()

@@ -23,6 +23,8 @@ description: Project guardrails, privacy boundary, git workflow, and Windows pit
 - **Fast startup reconciliation:** Always fast-skip unchanged files with `os.stat()` (`st_mtime_ns`, `st_size`) before opening Win32 file handles, and record empty-text files (`char_count = 0`, 0 chunks) in `doc_files` so Windows OCR is never re-run on them on future launches.
 - **SQLite schema & model upgrades:** Always bump `SCHEMA_VERSION` or record `vision_model_id` in `system_meta` so older `sfs.db` files auto-back up to `sfs.db.bak` cleanly instead of failing with `OperationalError`.
 - **PySide6 Desktop UI guardrails:**
+  - **Aggregate in SQL, never in Python:** Never call `list_files*()` just to compute `len()`, `sum()`, or `max()` — always write a `SELECT COUNT(*), MAX(...)` query instead.
+  - **Keep the UI thread O(1):** Nothing on the Qt main thread (tab switches, timers, button clicks) may loop over all indexed files, run heavy SQLite writes, or wait on locks.
   - **Never block Windows Explorer Drag-IN:** Never open a modal `QMessageBox` / `QDialog` synchronously inside `dropEvent()`; defer with `QTimer.singleShot(0, ...)` and call `raise_()` + `activateWindow()` so Windows OLE `DoDragDrop` never freezes.
   - **Prevent narrow-window clipping & scroll bleed:** Place row action buttons underneath text or in a dedicated footer bar, auto-stack side-by-side result panes vertically (`QBoxLayout`) when `PreviewPane` is open, and isolate horizontal scrolling strips in their own `QScrollArea`.
   - **Clean Windows `Ctrl+C` exit:** Keep the native Win32 `SetConsoleCtrlHandler` + watchdog wired in `app.py` so terminal `Ctrl+C` always closes Qt promptly.

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from sfs.desktop.design.icons import fluent_icon, fluent_pixmap
-from sfs.desktop.design.tokens import COLORS, DIMS, SPACE
+from sfs.desktop.design.tokens import COLORS, DARK_COLORS, DIMS, SPACE
 
 
 def _repolish(widget: QWidget) -> None:
@@ -167,6 +167,10 @@ class IconButton(QPushButton):
         self.setIcon(fluent_icon(icon_name, color=icon_color, size=icon_size))
         self.setIconSize(QSize(icon_size, icon_size))
 
+    def set_theme(self, resolved: str) -> None:
+        c = DARK_COLORS if resolved == "dark" else COLORS
+        self.setIcon(fluent_icon(self._icon_name, color=c.text_body_muted, size=self._icon_size))
+
 
 # ---------------------------------------------------------------------------
 # Search Input
@@ -240,6 +244,7 @@ class NavItemButton(QPushButton):
         self._icon_name = icon_name
         self._active = False
         self._compact = False
+        self._theme = "light"
         self.setProperty("class", "navBtn")
         self.setProperty("compact", "false")
         self.setProperty("active", "false")
@@ -274,9 +279,14 @@ class NavItemButton(QPushButton):
     def label(self) -> str:
         return self._label
 
+    def set_theme(self, resolved: str) -> None:
+        self._theme = "dark" if resolved == "dark" else "light"
+        self._sync_icon()
+
     def _sync_icon(self) -> None:
-        color = COLORS.primary if self._active else COLORS.text_body_muted
-        bg = COLORS.primary_soft if self._active else COLORS.sidebar
+        c = DARK_COLORS if self._theme == "dark" else COLORS
+        color = c.primary if self._active else c.text_secondary
+        bg = c.primary_soft if self._active else c.sidebar
         self.setIcon(
             fluent_icon(self._icon_name, color=color, size=DIMS.icon_sidebar, bg_fill=bg)
         )
@@ -448,30 +458,34 @@ class EmptyState(QFrame):
         super().__init__(parent)
         self.setObjectName("EmptyStateCard")
         self.setProperty("class", "emptyState")
+        self.setMinimumHeight(230)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(SPACE.xxl, SPACE.xxxl, SPACE.xxl, SPACE.xxxl)
-        layout.setSpacing(SPACE.sm + 2)
+        layout.setContentsMargins(SPACE.xxl, SPACE.xxxl + 8, SPACE.xxl, SPACE.xxxl + 8)
+        layout.setSpacing(SPACE.md)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         icon_holder = QLabel()
         icon_holder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon_holder.setPixmap(
-            fluent_pixmap(icon_name, color=COLORS.text_secondary, size=DIMS.icon_empty)
+            fluent_pixmap(icon_name, color=COLORS.text_secondary, size=44)
         )
         layout.addWidget(icon_holder)
 
         self.title_label = QLabel(title)
+        self.title_label.setObjectName("EmptyStateTitle")
         self.title_label.setProperty("class", "cardTitle")
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.title_label.setWordWrap(True)
         layout.addWidget(self.title_label)
 
         self.desc_label = QLabel(description)
+        self.desc_label.setObjectName("EmptyStateDesc")
         self.desc_label.setProperty("class", "cardDesc")
         self.desc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.desc_label.setWordWrap(True)
-        self.desc_label.setMaximumWidth(440)
+        self.desc_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         layout.addWidget(self.desc_label)
 
         self.action_button: PrimaryButton | None = None

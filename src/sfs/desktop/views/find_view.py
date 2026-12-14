@@ -11,8 +11,9 @@ from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QKeyEvent, QKeySequence, QMouseEvent, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
-    QButtonGroup,
     QBoxLayout,
+    QButtonGroup,
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -28,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from sfs.container import SfsContainer
 from sfs.core.types import SearchResult
-from sfs.desktop.design import EmptyState, fluent_icon
+from sfs.desktop.design import COLORS, DARK_COLORS, EmptyState, fluent_icon
 from sfs.desktop.drag_drop import start_file_drag
 from sfs.desktop.preview_pane import PreviewPane
 from sfs.desktop.preview_popup import (
@@ -528,6 +529,17 @@ class FindView(QWidget):
             controls_row.addWidget(btn)
             self._mode_buttons[mode_key] = btn
 
+        self._mode_combo = QComboBox()
+        self._mode_combo.setObjectName("FilterTypeCombo")
+        self._mode_combo.setMinimumWidth(148)
+        self._mode_combo.setAccessibleName("Filter by file type")
+        for mode_key, label, _tooltip in _MODE_TABS:
+            display = "All types" if mode_key == "all" else label
+            self._mode_combo.addItem(fluent_icon("filter", size=14), display, mode_key)
+        self._mode_combo.currentIndexChanged.connect(self._on_mode_combo_changed)
+        self._mode_combo.hide()
+        controls_row.addWidget(self._mode_combo)
+
         controls_row.addStretch(1)
 
         self._btn_list = QPushButton("List")
@@ -665,11 +677,26 @@ class FindView(QWidget):
         for widget in (
             self._intent_label,
             *self._intent_buttons.values(),
+            *self._mode_buttons.values(),
             self._search_input,
             self._search_button,
             self._clear_button,
         ):
             widget.hide()
+        self._mode_combo.show()
+
+    def _on_mode_combo_changed(self, index: int) -> None:
+        key = self._mode_combo.itemData(index)
+        if key and key != self._mode:
+            self.set_mode(key)
+
+    def apply_theme(self, resolved: str) -> None:
+        c = DARK_COLORS if resolved == "dark" else COLORS
+        filter_ic = fluent_icon("filter", color=c.text_secondary, size=14)
+        for idx in range(self._mode_combo.count()):
+            self._mode_combo.setItemIcon(idx, filter_ic)
+        self._btn_list.setIcon(fluent_icon("list_view", color=c.text_secondary, size=14))
+        self._btn_grid.setIcon(fluent_icon("grid_view", color=c.text_secondary, size=14))
 
     def _show_banner(self, text: str, *, is_error: bool = False) -> None:
         self._banner_lbl.setText(text)
@@ -709,6 +736,12 @@ class FindView(QWidget):
             btn.setProperty("active", is_active)
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        if hasattr(self, "_mode_combo"):
+            self._mode_combo.blockSignals(True)
+            idx = self._mode_combo.findData(mode)
+            if idx >= 0:
+                self._mode_combo.setCurrentIndex(idx)
+            self._mode_combo.blockSignals(False)
         self._sync_panel_visibility()
         if trigger_search and self._search_input.text().strip():
             self.run_search_now()

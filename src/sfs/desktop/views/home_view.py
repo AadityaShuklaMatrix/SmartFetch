@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from sfs.__version__ import APP_MOTTO, APP_NAME
+from sfs.desktop.design import COLORS, DARK_COLORS, fluent_icon, fluent_pixmap
 from sfs.desktop.drag_drop import FolderDropZone, extract_dropped_folders
 
 class HomeView(QWidget):
@@ -32,6 +33,8 @@ class HomeView(QWidget):
         super().__init__(parent)
         self.setAcceptDrops(True)
         self._search_intent = "content"
+        self._resolved_theme = "light"
+        self._intent_icons: dict[str, str] = {"filename": "document", "content": "image"}
         self._results_view: QWidget | None = None
         self._search_debounce = QTimer(self)
         self._search_debounce.setSingleShot(True)
@@ -52,37 +55,57 @@ class HomeView(QWidget):
         scroll.setWidget(body)
 
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(20, 14, 20, 4)
+        layout.setContentsMargins(24, 16, 24, 20)
         layout.setSpacing(12)
 
-        # Header
+        # Clean Apple-style monochrome hero header
         hdr = QVBoxLayout()
         hdr.setSpacing(4)
-        title = QLabel(f"Welcome to {APP_NAME}")
+        title = QLabel("Find your files instantly.")
         title.setObjectName("PageTitle")
-        subtitle = QLabel(APP_MOTTO)
+        subtitle = QLabel("Search across your files using everyday language.")
         subtitle.setObjectName("PageSubtitle")
         hdr.addWidget(title)
         hdr.addWidget(subtitle)
         layout.addLayout(hdr)
 
-        # Primary search replaces the old navigation cards on Home.
-        search_row = QHBoxLayout()
-        search_row.setSpacing(10)
+        # Unified rounded search bar (left search icon + input + clear X + embedded teal Search button)
+        search_bar = QFrame()
+        search_bar.setObjectName("UnifiedSearchBar")
+        search_row = QHBoxLayout(search_bar)
+        search_row.setContentsMargins(12, 6, 6, 6)
+        search_row.setSpacing(8)
+
+        search_icon = QLabel()
+        search_icon.setPixmap(fluent_pixmap("search", size=18))
+        search_icon.setFixedSize(20, 20)
+        self._search_icon_lbl = search_icon
+        search_row.addWidget(search_icon)
+
         self._search_input = QLineEdit()
-        self._search_input.setObjectName("FindSearchInput")
+        self._search_input.setObjectName("UnifiedSearchInput")
         self._search_input.setPlaceholderText("Search by filename or what was in the file…")
         self._search_input.setAccessibleName("Search files")
         self._search_input.textChanged.connect(self._on_search_text_changed)
         self._search_input.returnPressed.connect(self.submit_search)
         search_row.addWidget(self._search_input, 1)
 
+        self._btn_clear = QPushButton("")
+        self._btn_clear.setObjectName("SearchClearBtn")
+        self._btn_clear.setIcon(fluent_icon("x_close", size=14))
+        self._btn_clear.setFixedSize(26, 26)
+        self._btn_clear.setToolTip("Clear search")
+        self._btn_clear.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._btn_clear.clicked.connect(self._search_input.clear)
+        self._btn_clear.hide()
+        search_row.addWidget(self._btn_clear)
+
         search_button = QPushButton("Search")
         search_button.setProperty("class", "primaryBtn")
         search_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         search_button.clicked.connect(self.submit_search)
         search_row.addWidget(search_button)
-        layout.addLayout(search_row)
+        layout.addWidget(search_bar)
 
         intent_row = QHBoxLayout()
         intent_row.setSpacing(8)
@@ -92,8 +115,12 @@ class HomeView(QWidget):
         self._intent_group = QButtonGroup(self)
         self._intent_group.setExclusive(True)
         self._intent_buttons: dict[str, QPushButton] = {}
-        for value, label in (("filename", "Filename"), ("content", "What was in the file")):
+        for value, label, icon_name in (
+            ("filename", "Filename", "document"),
+            ("content", "What was in the file", "image"),
+        ):
             button = QPushButton(label)
+            button.setIcon(fluent_icon(icon_name, size=14))
             button.setProperty("class", "searchIntentBtn")
             button.setProperty("active", value == self._search_intent)
             button.setCheckable(True)
@@ -112,20 +139,16 @@ class HomeView(QWidget):
         self._results_slot.setSpacing(0)
         layout.addLayout(self._results_slot, 1)
 
-        # Quick Drag-and-Drop Strip
-        drop_wrap = QVBoxLayout()
-        drop_wrap.setSpacing(8)
-        drop_hdr = QLabel("Quick Index — Drag & Drop Folders")
-        drop_hdr.setObjectName("SectionHeading")
-        drop_wrap.addWidget(drop_hdr)
-
+        # Slim Quick Index bar matching the reference UI
         self._drop_zone = FolderDropZone(
-            "Drop one or more folders from Windows Explorer here to watch & index",
-            "Images are indexed for Visual Search and documents for OCR & text automatically in parallel.",
+            "Quick Index",
+            "Drag and drop folders here to index them",
+            compact=True,
         )
+        self._drop_zone.setObjectName("QuickIndexBar")
+        self._drop_zone.setFixedHeight(58)
         self._drop_zone.folders_dropped.connect(self.folders_dropped_on_home.emit)
-        drop_wrap.addWidget(self._drop_zone)
-        layout.addLayout(drop_wrap)
+        layout.addWidget(self._drop_zone)
 
     def set_search_intent(self, intent: str) -> None:
         if intent not in self._intent_buttons:
@@ -137,6 +160,7 @@ class HomeView(QWidget):
             button.setProperty("active", active)
             button.style().unpolish(button)
             button.style().polish(button)
+        self.apply_theme(self._resolved_theme)
         self.search_intent_changed.emit(intent)
         if self._search_input.text().strip():
             self.submit_search()
@@ -146,6 +170,7 @@ class HomeView(QWidget):
         self.search_requested.emit(self._search_input.text(), self._search_intent)
 
     def _on_search_text_changed(self, text: str) -> None:
+        self._btn_clear.setVisible(bool(text))
         if text.strip():
             self._search_debounce.start()
         else:
@@ -164,6 +189,16 @@ class HomeView(QWidget):
     def focus_search_input(self) -> None:
         self._search_input.setFocus()
         self._search_input.selectAll()
+
+    def apply_theme(self, resolved: str) -> None:
+        self._resolved_theme = "dark" if resolved == "dark" else "light"
+        c = DARK_COLORS if self._resolved_theme == "dark" else COLORS
+        self._search_icon_lbl.setPixmap(fluent_pixmap("search", color=c.text_secondary, size=18))
+        self._btn_clear.setIcon(fluent_icon("x_close", color=c.text_secondary, size=14))
+        for value, btn in self._intent_buttons.items():
+            icon_name = self._intent_icons.get(value, "document")
+            icon_col = c.primary if value == self._search_intent else c.text_secondary
+            btn.setIcon(fluent_icon(icon_name, color=icon_col, size=14))
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if extract_dropped_folders(event.mimeData()):
