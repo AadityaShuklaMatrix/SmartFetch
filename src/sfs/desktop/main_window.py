@@ -5,10 +5,11 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+from pathlib import Path
 import sys
 
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QFont, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QFont, QGuiApplication, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -369,6 +370,40 @@ class SmartVaultWindow(QMainWindow):
 
         sb_lay.addStretch(1)
 
+        # Subtle "Developed by Matrix Software [logo]" credit directly above the index counter
+        dev_credit = QFrame()
+        dev_credit.setObjectName("DevCreditRow")
+        dc_lay = QHBoxLayout(dev_credit)
+        dc_lay.setContentsMargins(SPACE.xs, 0, SPACE.xs, SPACE.xs)
+        dc_lay.setSpacing(6)
+        dc_lbl = QLabel("Developed by Matrix Software")
+        dc_lbl.setObjectName("DevCreditLabel")
+        dc_logo = QLabel()
+        dc_logo.setFixedSize(16, 16)
+        dc_logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo_candidates = [Path(__file__).resolve().parent / "design" / "assets" / "matrix_logo.png"]
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            logo_candidates.insert(0, Path(meipass) / "sfs" / "desktop" / "design" / "assets" / "matrix_logo.png")
+        for logo_path in logo_candidates:
+            if logo_path.is_file():
+                pix = QPixmap(str(logo_path))
+                if not pix.isNull():
+                    scaled = pix.scaled(
+                        32,
+                        32,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                    scaled.setDevicePixelRatio(2.0)
+                    dc_logo.setPixmap(scaled)
+                break
+        dc_lay.addWidget(dc_lbl)
+        dc_lay.addWidget(dc_logo)
+        dc_lay.addStretch(1)
+        self._dev_credit = dev_credit
+        sb_lay.addWidget(dev_credit)
+
         # Bottom status & indexed library card matching the reference UI
         meter = QFrame()
         meter.setObjectName("SidebarMeter")
@@ -694,6 +729,7 @@ class SmartVaultWindow(QMainWindow):
         margin = SPACE.sm if compact else SPACE.md
         self._sidebar_layout.setContentsMargins(margin, SPACE.lg, margin, SPACE.lg)
         self._brand_title.setVisible(not compact)
+        self._dev_credit.setVisible(not compact)
         self._meter.setVisible(not compact)
         if self._folders_status_dot is not None:
             self._folders_status_dot.setVisible(not compact)

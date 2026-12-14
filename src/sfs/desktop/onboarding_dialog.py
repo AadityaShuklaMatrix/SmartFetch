@@ -31,45 +31,44 @@ class GuideStep:
 
 
 def build_default_guide_steps() -> list[GuideStep]:
-    """Return the 6-step visual walkthrough covering welcome, folders, OCR, search modes, filters, and settings."""
+    """Return the 6-step plain-English visual walkthrough."""
     return [
         GuideStep(
             title=f"Welcome to {APP_NAME}",
-            subtitle="100% offline search for your photos, PDFs, and documents.",
+            subtitle="Find any photo or document on your PC in seconds.",
             body=(
-                "Let's take a quick 30-second tour of the main pages and buttons so you can "
-                "find any file in seconds — without anything ever leaving your PC."
+                "Everything stays 100% private on your computer. "
+                "Let's take a quick tour of the main buttons."
             ),
             page="home",
             target_getter=None,
         ),
         GuideStep(
-            title="1. Add Folders to Track",
-            subtitle="Start by choosing which folders Smart Fetch should watch.",
+            title="1. Pick Your Folders",
+            subtitle="Choose which folders you want to search.",
             body=(
-                "Click '+ Add Folder' (highlighted above) or drag and drop folders like Downloads, "
-                "Documents, or Pictures right into Folder Watch. New, moved, or renamed files stay synced automatically."
+                "Click '+ Add Folder' or drag folders like Downloads, Documents, or Pictures here. "
+                "New files are added automatically."
             ),
             page="folders",
             target_getter=lambda w: getattr(getattr(w, "folders_view", None), "_btn_add", None),
         ),
         GuideStep(
-            title="2. Background Indexing & Image OCR",
-            subtitle="Indexing runs quietly in the background and won't interfere with your work.",
+            title="2. Reading Text in Photos",
+            subtitle="Works quietly in the background while you use your PC.",
             body=(
-                "Scanning text inside PNG/JPG images (OCR) is optional and off by default for speed. "
-                "Turning on this checkbox can take a long time on large photo folders, however it runs "
-                "completely in the background and you can pause or keep working anytime."
+                "Turn this on only if you want to search text inside screenshots or photos (OCR). "
+                "It runs in the background and you can pause anytime."
             ),
             page="folders",
             target_getter=lambda w: getattr(getattr(w, "folders_view", None), "_chk_ocr_images", None),
         ),
         GuideStep(
-            title="3. Two Search Modes",
-            subtitle="Pick 'Filename' or 'What was in the file' right below the search bar.",
+            title="3. Choose How to Search",
+            subtitle="Pick 'Filename' or 'What was in the file' below the search bar.",
             body=(
-                "• Filename: Best when you remember part of the file's name (like 'resume' or 'lecture').\n"
-                "• What was in the file: Searches inside PDFs, Word docs, PowerPoints, notes, and photos by meaning."
+                "• Filename: When you remember part of the file's name (like 'resume').\n"
+                "• What was in the file: Describe a photo or type words from inside a document."
             ),
             page="home",
             target_getter=lambda w: list(
@@ -77,23 +76,21 @@ def build_default_guide_steps() -> list[GuideStep]:
             ),
         ),
         GuideStep(
-            title="4. Narrow Results with Filters",
-            subtitle="Click any filter pill to focus on one file type.",
+            title="4. Filter by File Type",
+            subtitle="Use this menu to narrow down your results.",
             body=(
-                "Switch between All, Documents, Images, PDF, Word, PPT, Text, or OCR anytime. "
-                "Click a result to preview it side-by-side, or drag it straight out into another app."
+                "Filter by Photos, PDFs, Word docs, PowerPoints, or Text files. "
+                "Click any result to preview it, or drag it straight into another app."
             ),
             page="home",
-            target_getter=lambda w: list(
-                getattr(getattr(w, "find_view", None), "_mode_buttons", {}).values()
-            ),
+            target_getter=lambda w: getattr(getattr(w, "find_view", None), "_mode_combo", None),
         ),
         GuideStep(
-            title="5. Settings: Performance & Theme",
-            subtitle="Adapt indexing to your PC's RAM/CPU and switch Light or Dark mode.",
+            title="5. Settings & Theme",
+            subtitle="Control speed, memory usage, and Light or Dark mode.",
             body=(
-                "Smart Fetch automatically picks a resource profile for 4 GB, 8 GB, or 16 GB+ PCs "
-                "and matches your Windows theme. You can change your profile, theme, or OCR anytime right here."
+                "Smart Fetch automatically adjusts to your PC's memory and Windows theme. "
+                "You can change these anytime right here."
             ),
             page="settings",
             target_getter=lambda w: getattr(getattr(w, "settings_view", None), "_profile_combo", None),
@@ -243,10 +240,14 @@ class SpotlightGuideOverlay(QWidget):
     def _reposition(self) -> None:
         self.setGeometry(self._host.rect())
         self._highlight_rect = self._compute_target_rect()
-        self._card.adjustSize()
         cw = self._card.width()
-        ch = self._card.sizeHint().height()
-        self._card.setFixedHeight(ch)
+        self._card.setMinimumHeight(0)
+        self._card.setMaximumHeight(16777215)
+        if self._card.layout() is not None:
+            self._card.layout().activate()
+        hfw = self._card.heightForWidth(cw)
+        ch = max(hfw if hfw > 0 else 0, self._card.sizeHint().height()) + 8
+        self._card.resize(cw, ch)
         margin = 18
 
         if self._highlight_rect is None:

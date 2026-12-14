@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import logging
 from pathlib import Path
 import sys
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 from sfs.desktop.design.tokens import COLORS, DIMS
+
+logger = logging.getLogger(__name__)
 
 # Refined Apple SF Symbols / Lucide-inspired 24x24 minimalist vector icon palette (1.65px strokes)
 _ICON_PATHS: dict[str, str] = {
@@ -278,6 +281,77 @@ def fluent_icon(
 ) -> QIcon:
     """Return a cached Fluent SVG QIcon."""
     return QIcon(fluent_pixmap(name, color=color, size=size, bg_fill=bg_fill))
+
+
+@lru_cache(maxsize=64)
+def _win_shell_extension_pixmap(ext: str, size: int = 16) -> QPixmap | None:
+    """Fetch the native Windows File Explorer icon for a file extension (e.g. '.pdf')."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _SHFILEINFOW(ctypes.Structure):
+            _fields_ = [
+                ("hIcon", wintypes.HICON),
+                ("iIcon", ctypes.c_int),
+                ("dwAttributes", wintypes.DWORD),
+                ("szDisplayName", wintypes.WCHAR * 260),
+                ("szTypeName", wintypes.WCHAR * 80),
+            ]
+
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell32.SHGetFileInfoW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(_SHFILEINFOW),
+            wintypes.UINT,
+            wintypes.UINT,
+        ]
+        shell32.SHGetFileInfoW.restype = ctypes.c_size_t
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.DestroyIcon.argtypes = [wintypes.HICON]
+        user32.DestroyIcon.restype = wintypes.BOOL
+
+        info = _SHFILEINFOW()
+        # SHGFI_ICON (0x100) | SHGFI_USEFILEATTRIBUTES (0x10) | SHGFI_LARGEICON (0x0)
+        ok = shell32.SHGetFileInfoW(ext, 0x80, ctypes.byref(info), ctypes.sizeof(info), 0x110)
+        if not ok or not info.hIcon:
+            return None
+        try:
+            img = QImage.fromHICON(info.hIcon)
+            if img.isNull():
+                return None
+            px = max(16, int(size)) * 2
+            scaled = img.scaled(
+                px,
+                px,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            pix = QPixmap.fromImage(scaled)
+            pix.setDevicePixelRatio(2.0)
+            return pix
+        finally:
+            user32.DestroyIcon(info.hIcon)
+    except Exception:
+        logger.debug("Could not load Windows shell icon for %s", ext, exc_info=True)
+        return None
+
+
+def shell_extension_icon(
+    ext: str,
+    *,
+    fallback: str = "document",
+    color: str = COLORS.text_secondary,
+    size: int = 16,
+) -> QIcon:
+    """Return the native Windows File Explorer icon for `ext`, falling back to a Fluent SVG."""
+    pix = _win_shell_extension_pixmap(ext.lower(), size)
+    if pix is not None and not pix.isNull():
+        return QIcon(pix)
+    return fluent_icon(fallback, color=color, size=size)
 
 
 def make_app_icon() -> QIcon:
