@@ -16,12 +16,11 @@ from sfs.desktop.design.tokens import (
 )
 
 
-def _chevron_down_qss_url(resolved: str) -> str:
-    fname = "chevron_down_dark.svg" if resolved == "dark" else "chevron_down_light.svg"
-    candidates: list[Path] = [Path(__file__).resolve().parent / "fluent_icons" / fname]
+def _fluent_qss_url(filename: str) -> str:
+    candidates: list[Path] = [Path(__file__).resolve().parent / "fluent_icons" / filename]
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        candidates.insert(0, Path(meipass) / "sfs" / "desktop" / "design" / "fluent_icons" / fname)
+        candidates.insert(0, Path(meipass) / "sfs" / "desktop" / "design" / "fluent_icons" / filename)
     for path in candidates:
         if path.is_file():
             return path.as_posix()
@@ -35,7 +34,8 @@ def build_stylesheet(theme: Literal["light", "dark"] | None = None) -> str:
     t = TYPOGRAPHY
     r = RADIUS
     ui_font = f'"{resolve_ui_font_family()}"'
-    chevron_url = _chevron_down_qss_url(resolved)
+    chevron_url = _fluent_qss_url("chevron_down_dark.svg" if resolved == "dark" else "chevron_down_light.svg")
+    check_url = _fluent_qss_url("checkbox_check_dark.svg" if resolved == "dark" else "checkbox_check_light.svg")
 
     return f"""
 QWidget {{
@@ -58,6 +58,29 @@ QWidget#MainCentral[maximized="true"] {{
 QLabel, QCheckBox {{
     color: {c.text_primary};
     background-color: transparent;
+}}
+QCheckBox {{
+    spacing: 8px;
+}}
+QCheckBox::indicator {{
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    border: 1.5px solid {c.primary_border};
+    background-color: {c.surface_subtle};
+}}
+QCheckBox::indicator:hover {{
+    border-color: {c.primary};
+    background-color: {c.hover};
+}}
+QCheckBox::indicator:checked {{
+    background-color: {c.primary};
+    border-color: {c.primary};
+    image: url("{check_url}");
+}}
+QCheckBox::indicator:disabled {{
+    border-color: {c.border};
+    background-color: {c.bg};
 }}
 
 QComboBox {{
@@ -267,6 +290,15 @@ QFrame#SidebarDivider {{
     background-color: {c.border};
     max-height: 1px;
     min-height: 1px;
+}}
+QFrame#DevCreditRow {{
+    background-color: transparent;
+    border: none;
+}}
+QLabel#DevCreditLabel {{
+    color: {c.text_secondary};
+    font-size: 11px;
+    font-weight: 500;
 }}
 QFrame#SidebarMeter {{
     background-color: {c.surface};

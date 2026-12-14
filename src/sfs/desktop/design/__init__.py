@@ -21,6 +21,7 @@ from sfs.desktop.design.icons import (
     fluent_pixmap,
     make_app_icon,
     make_folder_icon,
+    shell_extension_icon,
 )
 from sfs.desktop.design.stylesheet import build_stylesheet
 from sfs.desktop.design.tokens import (
@@ -64,6 +65,7 @@ __all__ = [
     "fluent_pixmap",
     "make_app_icon",
     "make_folder_icon",
+    "shell_extension_icon",
     "make_font",
     "resolve_ui_font_family",
 ]

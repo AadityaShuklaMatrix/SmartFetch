@@ -1551,3 +1551,45 @@ def test_theme_toggle_updates_nav_icons_and_single_font_family(qapp, window_cont
         assert win.home_view._resolved_theme == "light"
     finally:
         win.close()
+
+
+def test_filter_dropdown_uses_distinct_file_explorer_icons(qapp, window_container) -> None:
+    """Filter dropdown items use relevant Windows File Explorer / Fluent icons, not all identical."""
+    win = SmartVaultWindow(window_container)
+    try:
+        combo = win.find_view._mode_combo
+        assert combo.count() >= 8
+        icon_keys = {}
+        for idx in range(combo.count()):
+            mode_key = str(combo.itemData(idx))
+            ic = combo.itemIcon(idx)
+            assert not ic.isNull(), f"Missing icon for {mode_key}"
+            icon_keys[mode_key] = ic.cacheKey()
+        for distinct_key in ("documents", "images", "pdf", "docx", "pptx", "text", "ocr"):
+            assert icon_keys[distinct_key] != icon_keys["all"], f"{distinct_key} reused 'all' filter icon"
+    finally:
+        win.close()
+
+
+def test_spotlight_guide_cards_fit_without_clipping_and_checkbox_styles(qapp, window_container) -> None:
+    """Every spotlight guide card fits its wrapped text cleanly and dark/light checkboxes are styled."""
+    from sfs.desktop.design.stylesheet import build_stylesheet
+
+    assert "QCheckBox::indicator:checked" in build_stylesheet("dark")
+    assert "checkbox_check_dark.svg" in build_stylesheet("dark")
+    assert "checkbox_check_light.svg" in build_stylesheet("light")
+
+    win = SmartVaultWindow(window_container)
+    try:
+        win.resize(1180, 760)
+        win.show()
+        qapp.processEvents()
+        overlay = win.show_onboarding_dialog()
+        for step_idx in range(overlay.step_count):
+            overlay.show_step(step_idx)
+            qapp.processEvents()
+            hfw = overlay._card.heightForWidth(overlay._card.width())
+            assert overlay._card.height() >= hfw, f"Guide step {step_idx + 1} clipped: {overlay._card.height()} < {hfw}"
+        overlay._skip()
+    finally:
+        win.close()

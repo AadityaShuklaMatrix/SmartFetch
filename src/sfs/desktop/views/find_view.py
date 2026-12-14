@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from sfs.container import SfsContainer
 from sfs.core.types import SearchResult
-from sfs.desktop.design import COLORS, DARK_COLORS, EmptyState, fluent_icon
+from sfs.desktop.design import COLORS, DARK_COLORS, EmptyState, fluent_icon, shell_extension_icon
 from sfs.desktop.drag_drop import start_file_drag
 from sfs.desktop.preview_pane import PreviewPane
 from sfs.desktop.preview_popup import (
@@ -535,7 +535,7 @@ class FindView(QWidget):
         self._mode_combo.setAccessibleName("Filter by file type")
         for mode_key, label, _tooltip in _MODE_TABS:
             display = "All types" if mode_key == "all" else label
-            self._mode_combo.addItem(fluent_icon("filter", size=14), display, mode_key)
+            self._mode_combo.addItem(self._icon_for_mode(mode_key, COLORS.text_secondary), display, mode_key)
         self._mode_combo.currentIndexChanged.connect(self._on_mode_combo_changed)
         self._mode_combo.hide()
         controls_row.addWidget(self._mode_combo)
@@ -690,11 +690,30 @@ class FindView(QWidget):
         if key and key != self._mode:
             self.set_mode(key)
 
+    @staticmethod
+    def _icon_for_mode(mode_key: str, color: str):
+        shell_exts = {
+            "images": (".jpg", "image"),
+            "pdf": (".pdf", "document"),
+            "docx": (".docx", "document"),
+            "pptx": (".pptx", "document"),
+            "text": (".txt", "document"),
+        }
+        if mode_key in shell_exts:
+            ext, fallback = shell_exts[mode_key]
+            return shell_extension_icon(ext, fallback=fallback, color=color, size=16)
+        fluent_map = {
+            "all": "filter",
+            "documents": "document",
+            "ocr": "ocr",
+        }
+        return fluent_icon(fluent_map.get(mode_key, "filter"), color=color, size=15)
+
     def apply_theme(self, resolved: str) -> None:
         c = DARK_COLORS if resolved == "dark" else COLORS
-        filter_ic = fluent_icon("filter", color=c.text_secondary, size=14)
         for idx in range(self._mode_combo.count()):
-            self._mode_combo.setItemIcon(idx, filter_ic)
+            mode_key = str(self._mode_combo.itemData(idx) or "all")
+            self._mode_combo.setItemIcon(idx, self._icon_for_mode(mode_key, c.text_secondary))
         self._btn_list.setIcon(fluent_icon("list_view", color=c.text_secondary, size=14))
         self._btn_grid.setIcon(fluent_icon("grid_view", color=c.text_secondary, size=14))
 
