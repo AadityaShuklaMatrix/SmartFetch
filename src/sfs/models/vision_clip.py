@@ -60,12 +60,16 @@ def _create_ort_session(
     *,
     use_directml: bool,
     enable_cpu_mem_arena: bool,
+    intra_op_num_threads: int = 2,
 ):
     import onnxruntime as ort
 
     sess_opts = ort.SessionOptions()
     sess_opts.log_severity_level = 3
     sess_opts.enable_cpu_mem_arena = enable_cpu_mem_arena
+    if intra_op_num_threads > 0:
+        sess_opts.intra_op_num_threads = int(intra_op_num_threads)
+    sess_opts.inter_op_num_threads = 1
     # Stop ONNX worker threads from busy-spinning CPU cores while idle between inferences
     sess_opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
     sess_opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
@@ -105,6 +109,7 @@ class MobileClipVisionEmbedder:
         cache_dir: Path | str | None = None,
         use_directml: bool = False,
         enable_cpu_mem_arena: bool = False,
+        intra_op_num_threads: int = 2,
     ) -> None:
         self._repo_id = repo_id
         self._vision_file = vision_file
@@ -113,11 +118,14 @@ class MobileClipVisionEmbedder:
         self._cache_dir = str(cache_dir) if cache_dir else None
         self._use_directml = use_directml
         self._enable_cpu_mem_arena = enable_cpu_mem_arena
+        self._intra_op_num_threads = max(1, int(intra_op_num_threads))
 
         self._vis_session = None
         self._txt_session = None
         self._tokenizer = None
-        self._lock = threading.Lock()
+        # Separate locks so photo search (_txt_lock) never waits on photo indexing (_vis_lock)
+        self._vis_lock = threading.RLock()
+        self._txt_lock = threading.RLock()
 
     @property
     def model_id(self) -> str:
@@ -155,19 +163,20 @@ class MobileClipVisionEmbedder:
 
     def _ensure_vision_session(self):
         if self._vis_session is None:
-            with self._lock:
+            with self._vis_lock:
                 if self._vis_session is None:
                     model_path = self._download(self._vision_file)
                     self._vis_session = _create_ort_session(
                         model_path,
                         use_directml=self._use_directml,
                         enable_cpu_mem_arena=self._enable_cpu_mem_arena,
+                        intra_op_num_threads=self._intra_op_num_threads,
                     )
         return self._vis_session
 
     def _ensure_text_session_and_tokenizer(self):
         if self._txt_session is None or self._tokenizer is None:
-            with self._lock:
+            with self._txt_lock:
                 if self._tokenizer is None:
                     from tokenizers import Tokenizer
 
@@ -182,46 +191,49 @@ class MobileClipVisionEmbedder:
                         model_path,
                         use_directml=False,
                         enable_cpu_mem_arena=self._enable_cpu_mem_arena,
+                        intra_op_num_threads=self._intra_op_num_threads,
                     )
         return self._txt_session, self._tokenizer
 
     def embed_images(self, images: Sequence[Image.Image]) -> list[np.ndarray]:
         if not images:
             return []
-        session = self._ensure_vision_session()
-        in_name = session.get_inputs()[0].name
-        out_names = [o.name for o in session.get_outputs()]
-        target_out = "image_embeds" if "image_embeds" in out_names else out_names[0]
-
         batch = np.stack(
             [_preprocess_mobileclip_image(im, self.IMAGE_SIZE) for im in images], axis=0
         )
-        outputs = session.run([target_out], {in_name: batch})[0]
+        with self._vis_lock:
+            session = self._ensure_vision_session()
+            in_name = session.get_inputs()[0].name
+            out_names = [o.name for o in session.get_outputs()]
+            target_out = "image_embeds" if "image_embeds" in out_names else out_names[0]
+            outputs = session.run([target_out], {in_name: batch})[0]
         return _l2_normalize_rows(outputs)
 
     def embed_query_text(self, query: str) -> np.ndarray:
-        session, tokenizer = self._ensure_text_session_and_tokenizer()
-        enc = tokenizer.encode(query)
-        input_ids = np.asarray([enc.ids], dtype=np.int64)
-        feed: dict[str, np.ndarray] = {}
-        for inp in session.get_inputs():
-            if "attention" in inp.name:
-                feed[inp.name] = np.asarray([enc.attention_mask], dtype=np.int64)
-            else:
-                feed[inp.name] = input_ids
-        out_names = [o.name for o in session.get_outputs()]
-        target_out = "text_embeds" if "text_embeds" in out_names else out_names[0]
-        out = session.run([target_out], feed)[0]
+        with self._txt_lock:
+            session, tokenizer = self._ensure_text_session_and_tokenizer()
+            enc = tokenizer.encode(query)
+            input_ids = np.asarray([enc.ids], dtype=np.int64)
+            feed: dict[str, np.ndarray] = {}
+            for inp in session.get_inputs():
+                if "attention" in inp.name:
+                    feed[inp.name] = np.asarray([enc.attention_mask], dtype=np.int64)
+                else:
+                    feed[inp.name] = input_ids
+            out_names = [o.name for o in session.get_outputs()]
+            target_out = "text_embeds" if "text_embeds" in out_names else out_names[0]
+            out = session.run([target_out], feed)[0]
         return _l2_normalize(out[0])
 
     def unload_image_encoder(self) -> None:
-        with self._lock:
+        with self._vis_lock:
             self._vis_session = None
         release_unused_memory()
 
     def unload_all(self) -> None:
         """Unload both image and text ONNX sessions to minimize idle RAM."""
-        with self._lock:
+        with self._vis_lock:
             self._vis_session = None
+        with self._txt_lock:
             self._txt_session = None
         release_unused_memory()

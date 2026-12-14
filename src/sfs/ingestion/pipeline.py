@@ -69,10 +69,16 @@ class IndexingPipeline:
         self._queue: queue.Queue[tuple[str, int | None, bool] | None] = queue.Queue()
         self._pending_paths: set[str] = set()
         self._cancelled_roots: set[int] = set()
+        self._shutdown_event = threading.Event()
         self._pause_event = threading.Event()
         self._pause_event.set()  # Set = running, Clear = paused
         self._worker_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+
+    def request_shutdown(self) -> None:
+        """Stop all active photo indexing loops cleanly on app exit WITHOUT deleting indexed photos."""
+        self._shutdown_event.set()
+        self._pause_event.set()
 
     @property
     def is_paused(self) -> bool:
@@ -85,12 +91,12 @@ class IndexingPipeline:
         self._pause_event.set()
 
     def _wait_if_paused(self, root_id: int | None) -> bool:
-        """Block cleanly at 0% CPU while paused; return True if cancelled while waiting."""
+        """Block cleanly at 0% CPU while paused; return True if cancelled or shutting down."""
         while not self._pause_event.is_set():
-            if self.is_root_cancelled(root_id):
+            if self._shutdown_event.is_set() or self.is_root_cancelled(root_id):
                 return True
             self._pause_event.wait(timeout=0.1)
-        return self.is_root_cancelled(root_id)
+        return self._shutdown_event.is_set() or self.is_root_cancelled(root_id)
 
     def cancel_root(self, root_id: int) -> None:
         with self._stats_lock:

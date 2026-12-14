@@ -88,3 +88,41 @@ def test_offline_reconciler_detects_moves_without_reembed(
     assert summary["indexed"] == 0
     assert test_container.vision_embedder.image_embed_calls == vis_before
     assert test_container.file_repo.get_by_id(orig_id).path == test_container.platform.normalize_path(f1_moved)
+
+
+def test_reconcile_shutdown_or_oserror_does_not_delete_offline_renamed_photos(
+    test_container, sample_images_dir, monkeypatch
+) -> None:
+    """Regression: shutdown or OSError during photo reconcile must NEVER prune offline-renamed records."""
+    root = sample_images_dir["root"]
+    test_container.pipeline.index_directory(root)
+    f1 = sample_images_dir["sunset"]
+    orig_rec = test_container.file_repo.get_by_path(test_container.platform.normalize_path(f1))
+    assert orig_rec is not None
+    orig_id = orig_rec.id
+
+    # Rename offline
+    renamed = root / "sunset_renamed.jpg"
+    f1.rename(renamed)
+
+    # 1. Shutdown requested before matching -> must return early without deleting orig_id
+    test_container.pipeline.request_shutdown()
+    test_container.reconciler.reconcile_root(root)
+    assert test_container.file_repo.get_by_id(orig_id) is not None
+    test_container.pipeline._shutdown_event.clear()
+
+    # 2. OSError during get_file_identity -> incomplete scan must defer pruning orig_id
+    orig_get_id = test_container.platform.get_file_identity
+
+    def _raise_oserror(_path):
+        raise OSError("simulated >260 char path error")
+
+    monkeypatch.setattr(test_container.platform, "get_file_identity", _raise_oserror)
+    test_container.reconciler.reconcile_root(root)
+    assert test_container.file_repo.get_by_id(orig_id) is not None
+
+    # 3. Clean retry matches the moved file cleanly
+    monkeypatch.setattr(test_container.platform, "get_file_identity", orig_get_id)
+    summary = test_container.reconciler.reconcile_root(root)
+    assert summary["moved"] == 1
+    assert test_container.file_repo.get_by_id(orig_id) is not None

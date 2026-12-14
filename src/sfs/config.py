@@ -55,6 +55,8 @@ class Settings(BaseSettings):
 
     # Indexing batching, near-duplicate skip, & two-stage binary search
     resource_profile: str = "auto"
+    onnx_intra_op_threads: int = 2
+    indexing_batch_cooldown_ms: int = 15
     ingest_batch_size: int = 32
     low_memory_mode: bool = True
     preload_models_on_startup: bool = False
@@ -79,6 +81,16 @@ class Settings(BaseSettings):
             "appdata",
             ".git",
             "node_modules",
+            "site-packages",
+            "dist-packages",
+            "bower_components",
+            "jmods",
+            ".next",
+            ".nuxt",
+            ".pnpm-store",
+            ".yarn",
+            ".parcel-cache",
+            ".turbo",
             ".venv",
             "venv",
             "__pycache__",

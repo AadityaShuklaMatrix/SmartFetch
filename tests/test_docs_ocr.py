@@ -407,3 +407,97 @@ def test_doc_reconcile_tracks_full_path_and_surfaces_model_load_error(tmp_path: 
         assert container.doc_pipeline.get_status().indexing is False
     finally:
         container.close()
+
+
+def test_shutdown_indexing_workers_preserves_already_indexed_docs(tmp_path: Path) -> None:
+    """Regression (P0): closing the app while paused/indexing must NEVER delete already-indexed docs."""
+    from sfs.desktop.workers import shutdown_indexing_workers
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    (docs_dir / "keep_me.txt").write_text("Important indexed document.\n", encoding="utf-8")
+
+    container = _make_doc_container(tmp_path)
+    try:
+        container.doc_pipeline.index_directory(docs_dir)
+        assert container.doc_repo.count_files() == 1
+
+        # Pause and simulate app shutdown
+        container.doc_pipeline.pause()
+        shutdown_indexing_workers(container)
+
+        # Already-indexed document must still be intact in SQLite
+        assert container.doc_repo.count_files() == 1
+        assert container.doc_pipeline.is_root_cancelled(1) is False
+    finally:
+        container.close()
+
+
+def test_doc_priority_queue_indexes_recent_pdfs_before_deep_sdk_and_json_files(tmp_path: Path) -> None:
+    """Smart 4-tier queue indexes shallow PDFs/notes first, pushes java.*/json to the end, and skips site-packages."""
+    root = tmp_path / "downloads"
+    root.mkdir()
+    # Tier 0: shallow PDF (larger than the tiny .md/.json files)
+    pdf_path = root / "resume.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n" + b"0" * 4096)
+    # Tier 1: shallow personal note
+    note_path = root / "notes.txt"
+    note_path.write_text("Meeting notes", encoding="utf-8")
+    # Tier 3: json config & tiny SDK legal markdown inside java.base
+    json_path = root / "meta.json"
+    json_path.write_text('{"a": 1}', encoding="utf-8")
+    sdk_dir = root / "jdk" / "legal" / "java.base"
+    sdk_dir.mkdir(parents=True)
+    sdk_md = sdk_dir / "siphash.md"
+    sdk_md.write_text("License", encoding="utf-8")
+    # Excluded package dir: site-packages
+    pkg_dir = root / "site-packages" / "somepkg"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "README.md").write_text("Package readme", encoding="utf-8")
+
+    container = _make_doc_container(tmp_path)
+    try:
+        ordered = container.doc_pipeline._discover_files(root, recursive=True)
+        names = [p.name for p in ordered]
+        assert "README.md" not in names  # site-packages excluded
+        assert names[0] == "resume.pdf"  # Tier 0 first
+        assert names[1] == "notes.txt"   # Tier 1 second
+        assert set(names[2:]) == {"meta.json", "siphash.md"}  # Tier 3 at the very end
+    finally:
+        container.close()
+
+
+def test_doc_reconcile_oserror_does_not_delete_moved_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: OSError during doc identity lookup must defer pruning so moved docs aren't wiped."""
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    orig = docs_dir / "a.txt"
+    orig.write_text("Important moved contract document.\n", encoding="utf-8")
+
+    container = _make_doc_container(tmp_path)
+    try:
+        container.doc_pipeline.index_directory(docs_dir)
+        assert container.doc_repo.count_files() == 1
+        root = container.doc_root_repo.list_roots()[0]
+
+        moved = docs_dir / "b.txt"
+        orig.rename(moved)
+
+        orig_get_id = container.platform.get_file_identity
+
+        def _raise_oserror(_path):
+            raise OSError("simulated path error")
+
+        monkeypatch.setattr(container.platform, "get_file_identity", _raise_oserror)
+        container.doc_pipeline.reconcile_root(root.id, docs_dir, recursive=True)
+        assert container.doc_repo.count_files() == 1
+
+        # Clean retry matches the moved document without losing chunks
+        monkeypatch.setattr(container.platform, "get_file_identity", orig_get_id)
+        summary = container.doc_pipeline.reconcile_root(root.id, docs_dir, recursive=True)
+        assert summary["moved"] == 1
+        assert container.doc_repo.count_files() == 1
+    finally:
+        container.close()

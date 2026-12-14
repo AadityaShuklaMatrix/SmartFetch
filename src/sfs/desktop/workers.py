@@ -30,14 +30,14 @@ class SearchBundle:
     elapsed_ms: float
     doc_results: list[DocSearchResult] = field(default_factory=list)
     image_results: list[SearchResult] = field(default_factory=list)
-    intent: SearchIntent = "filename"
+    intent: SearchIntent = "content"
 
 
 def run_desktop_search(
     container: SfsContainer,
     query: str,
     mode: SearchMode = "all",
-    intent: SearchIntent = "filename",
+    intent: SearchIntent = "content",
     *,
     seq_id: int = 0,
     limit: int = 8,
@@ -451,15 +451,14 @@ def make_qt_preview_thread():
     return _PreviewThread()
 
 
-def shutdown_indexing_workers(container: SfsContainer) -> None:
-    """Cancel indexing for every watched root and wait before its database is closed."""
+def shutdown_indexing_workers(container: SfsContainer, *, timeout_ms: int = 3000) -> None:
+    """Stop active indexing loops cleanly on app exit (preserving all indexed files) with a bounded timeout."""
     from PySide6.QtCore import QThreadPool
 
-    for root in container.root_repo.list_roots():
-        container.pipeline.cancel_root(root.id)
-    for root in container.doc_root_repo.list_roots():
-        container.doc_pipeline.cancel_root(root.id)
+    # Use request_shutdown() — NEVER cancel_root(), which deletes indexed docs for removed folders!
+    container.pipeline.request_shutdown()
+    container.doc_pipeline.request_shutdown()
 
     pool = QThreadPool.globalInstance()
     pool.clear()
-    pool.waitForDone()
+    pool.waitForDone(int(timeout_ms))

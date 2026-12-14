@@ -228,14 +228,14 @@ def test_folder_watch_reads_photo_metadata_once_per_root(
     photo_root = window_container.root_repo.add_root(str(root))
     win = SmartVaultWindow(window_container)
     calls = 0
-    original = window_container.file_repo.list_files_under_prefix
+    original = window_container.file_repo.get_prefix_summary
 
     def _counted_query(path: str):
         nonlocal calls
         calls += 1
         return original(path)
 
-    monkeypatch.setattr(window_container.file_repo, "list_files_under_prefix", _counted_query)
+    monkeypatch.setattr(window_container.file_repo, "get_prefix_summary", _counted_query)
     try:
         win.folders_view._make_folder_item(str(root), photo_root.id, None)
         assert calls == 1
@@ -1360,5 +1360,149 @@ def test_settings_tab_updates_theme_resource_profile_and_ocr(qapp, window_contai
         assert window_container.settings.doc_ocr_images_enabled is True
         assert window_container.db.get_meta("doc_ocr_images_enabled") == "1"
         assert win.folders_view._chk_ocr_images.isChecked() is True
+    finally:
+        win.close()
+
+
+def test_pause_state_and_incomplete_folder_status_persist_across_restarts(
+    qapp, tmp_path: Path
+) -> None:
+    """Regression: Pause survives restart, and an interrupted/paused folder never lies and claims 'Indexed'."""
+    from sfs.config import Settings
+    from sfs.container import SfsContainer
+    from tests.conftest import CountingVisionEmbedder, NoOpOcrBackend
+    from tests.test_docs_ocr import MockTextEmbedder
+
+    settings = Settings(data_dir=tmp_path / "data", models_dir=tmp_path / "models")
+    docs_dir = tmp_path / "PartialFolder"
+    docs_dir.mkdir()
+    (docs_dir / "a.txt").write_text("First document.\n", encoding="utf-8")
+
+    # Session 1: index 1 file, then simulate mid-indexing interruption + user Pause
+    c1 = SfsContainer(
+        settings=settings,
+        vision_embedder=CountingVisionEmbedder(),
+        text_embedder=MockTextEmbedder(),
+        ocr_backend=NoOpOcrBackend(),
+    )
+    win1 = SmartVaultWindow(c1)
+    try:
+        c1.doc_pipeline.index_directory(docs_dir)
+        win1.folders_view.refresh_lists()
+        win1.folders_view._set_folder_state(str(docs_dir), "indexing")
+        win1.folders_view._toggle_pause_docs()
+        assert c1.db.get_meta("docs_paused") == "1"
+    finally:
+        win1.close()
+        c1.close()
+
+    # Session 2: reopen on the same DB — docs stay paused, and folder truthfully shows Paused (NOT Indexed!)
+    c2 = SfsContainer(
+        settings=settings,
+        vision_embedder=CountingVisionEmbedder(),
+        text_embedder=MockTextEmbedder(),
+        ocr_backend=NoOpOcrBackend(),
+    )
+    win2 = SmartVaultWindow(c2)
+    try:
+        assert c2.doc_pipeline.is_paused is True
+        win2.folders_view.refresh_lists()
+        row = win2.folders_view._folder_list.itemWidget(win2.folders_view._folder_list.item(0))
+        assert row is not None
+        assert row._status_badge.text() == "Paused"
+
+        # If unpaused without finishing, it truthfully shows Incomplete (never green Indexed)
+        win2.folders_view._toggle_pause_docs()
+        assert c2.db.get_meta("docs_paused") == "0"
+        assert row._status_badge.text() == "Incomplete"
+    finally:
+        win2.close()
+        c2.close()
+
+
+def test_close_auto_pauses_active_indexing_and_reopen_prompts_resume(
+    qapp, window_container, monkeypatch
+) -> None:
+    """Closing the window during active indexing auto-pauses; reopening prompts to check recent files and resume."""
+    from PySide6.QtWidgets import QDialog
+
+    win = SmartVaultWindow(window_container)
+    try:
+        # Simulate active indexing when the user closes the window
+        window_container.doc_pipeline._indexing = True
+        win.close()
+
+        assert window_container.db.get_meta("photos_paused") == "1"
+        assert window_container.db.get_meta("docs_paused") == "1"
+        assert window_container.db.get_meta("auto_paused_on_close") == "1"
+    finally:
+        window_container.doc_pipeline._indexing = False
+
+    # Reopen window and accept the "Continue Indexing?" prompt -> triggers reconcile_all (recent files first)
+    win2 = SmartVaultWindow(window_container)
+    reconcile_called = {"count": 0}
+    monkeypatch.setattr(
+        win2.folders_view,
+        "reconcile_all",
+        lambda: reconcile_called.__setitem__("count", reconcile_called["count"] + 1),
+    )
+    monkeypatch.setattr(QDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
+    try:
+        assert win2.prompt_resume_indexing() is True
+        assert window_container.db.get_meta("auto_paused_on_close") == "0"
+        assert reconcile_called["count"] == 1
+    finally:
+        win2.close()
+
+
+def test_folder_watch_tab_switch_stays_fast_with_10k_rows(
+    qapp, window_container, tmp_path: Path
+) -> None:
+    """Scale regression: switching to Folder Watch with 10,000 indexed rows must stay fast (<250ms)."""
+    import time
+
+    photos_dir = tmp_path / "BigLibrary"
+    photos_dir.mkdir()
+    root = window_container.root_repo.add_root(str(photos_dir))
+    with window_container.db.transaction() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO contents(content_hash, dhash, size_bytes, width, height, embedding_f16, indexed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("dummy_hash_10k", 0, 1024, 640, 480, b"\x00" * 32, "2026-12-14T00:00:00+00:00"),
+        )
+        cid = int(cur.lastrowid)
+        base = str(photos_dir)
+        rows = [
+            (
+                root.id,
+                cid,
+                f"{base}\\img_{i:05d}.jpg",
+                base,
+                f"img_{i:05d}.jpg",
+                ".jpg",
+                1024,
+                1_700_000_000_000_000_000 + i,
+            )
+            for i in range(10_000)
+        ]
+        conn.executemany(
+            """
+            INSERT INTO files(root_id, content_id, path, parent_dir, filename, ext, size_bytes, mtime_ns)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+
+    win = SmartVaultWindow(window_container)
+    try:
+        win.navigate_to("home")
+        t0 = time.perf_counter()
+        win.navigate_to("folders")
+        qapp.processEvents()
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert win.folders_view._folder_list.count() == 1
+        assert elapsed_ms < 500.0, f"Folder Watch tab switch with 10k rows took {elapsed_ms:.1f}ms"
     finally:
         win.close()

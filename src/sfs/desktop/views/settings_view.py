@@ -175,9 +175,10 @@ class SettingsView(QWidget):
         s = self.container.settings
         p = self.container.resource_profile
         self._profile_summary.setText(
-            f"Active profile: {p.name.title()} — photo batch size {s.ingest_batch_size}, "
-            f"max {s.doc_max_pages_per_pdf} PDF pages / {s.doc_max_chunks_per_file} chunks per file, "
-            f"auto-unload models after {int(s.idle_unload_seconds)}s idle."
+            f"Active profile: {p.name.title()} — {s.onnx_intra_op_threads} ONNX thread(s)/engine, "
+            f"photo batch {s.ingest_batch_size}, max {s.doc_max_pages_per_pdf} PDF pages / "
+            f"{s.doc_max_chunks_per_file} chunks, {s.indexing_batch_cooldown_ms}ms cooldown, "
+            f"auto-unload after {int(s.idle_unload_seconds)}s idle."
         )
 
     def _on_theme_selected(self, _index: int) -> None:
@@ -189,6 +190,23 @@ class SettingsView(QWidget):
         self.container.settings.resource_profile = pref
         self.container.db.set_meta("resource_profile", pref)
         self.container.resource_profile = apply_resource_profile(self.container.settings, force=True)
+        self.container._apply_onnx_thread_budget()
+        # Only unload ONNX sessions when idle; never acquire worker locks or unload mid-indexing
+        p_status = self.container.pipeline.get_status()
+        d_status = self.container.doc_pipeline.get_status()
+        indexing_active = bool(
+            d_status.indexing
+            or p_status.current_file
+            or p_status.queued > 0
+            or getattr(self.container.reconciler, "is_reconciling", False)
+        )
+        if not indexing_active:
+            for fn_name in ("unload_all", "unload_image_encoder", "unload"):
+                fn = getattr(self.container.vision_embedder, fn_name, None)
+                if callable(fn):
+                    fn()
+                    break
+            self.container.text_embedder.unload()
         self._refresh_profile_summary()
 
     def _on_ocr_toggled(self, checked: bool) -> None:

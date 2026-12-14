@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -62,8 +63,14 @@ class DocIndexingPipeline:
         self._processed = 0
         self._total_to_index = 0
         self._cancelled_roots: set[int] = set()
+        self._shutdown_event = threading.Event()
         self._pause_event = threading.Event()
         self._pause_event.set()  # Set = running, Clear = paused
+
+    def request_shutdown(self) -> None:
+        """Stop all active indexing loops cleanly on app exit WITHOUT deleting indexed documents."""
+        self._shutdown_event.set()
+        self._pause_event.set()
 
     @property
     def is_paused(self) -> bool:
@@ -76,12 +83,12 @@ class DocIndexingPipeline:
         self._pause_event.set()
 
     def _wait_if_paused(self, root_id: int | None) -> bool:
-        """Block cleanly at 0% CPU while paused; return True if cancelled while waiting."""
+        """Block cleanly at 0% CPU while paused; return True if cancelled or shutting down."""
         while not self._pause_event.is_set():
-            if self.is_root_cancelled(root_id):
+            if self._shutdown_event.is_set() or self.is_root_cancelled(root_id):
                 return True
             self._pause_event.wait(timeout=0.1)
-        return self.is_root_cancelled(root_id)
+        return self._shutdown_event.is_set() or self.is_root_cancelled(root_id)
 
     def cancel_root(self, root_id: int) -> None:
         with self._lock:
@@ -105,18 +112,43 @@ class DocIndexingPipeline:
     def _discover_files(self, root_dir: Path, recursive: bool = True) -> list[Path]:
         excluded = self.settings.excluded_dir_names
         discovered: list[Path] = []
+        primary_doc_exts = {".pdf", ".docx", ".pptx"}
+        note_exts = {".txt", ".md", ".csv", ".tsv"}
+        sdk_prefixes = ("java.", "jdk.", "javafx.")
 
-        def _size_key(p: Path) -> tuple[int, str]:
+        def _priority_key(p: Path) -> tuple[int, int, int, int, str]:
             try:
-                return (p.stat().st_size, str(p).lower())
+                rel_parts = p.relative_to(root_dir).parts[:-1]
+            except ValueError:
+                rel_parts = ()
+            depth = len(rel_parts)
+            is_sdk_module = any(part.lower().startswith(sdk_prefixes) for part in rel_parts)
+            ext = p.suffix.lower()
+
+            if is_sdk_module or ext in {".json", ".log"} or ext in self.settings.supported_ocr_image_exts:
+                tier = 3
+            elif ext in primary_doc_exts:
+                tier = 0 if depth <= 2 else 2
+            elif ext in note_exts:
+                tier = 1 if depth <= 2 else 3
+            else:
+                tier = 3
+
+            try:
+                st = p.stat()
+                mtime_day = int(st.st_mtime_ns // 86_400_000_000_000)
+                size_bytes = int(st.st_size)
             except OSError:
-                return (1 << 62, str(p).lower())
+                mtime_day = 0
+                size_bytes = 1 << 62
+            # Tier -> shallowest -> newest day -> smallest within same day
+            return (tier, depth, -mtime_day, size_bytes, str(p).lower())
 
         if not recursive:
             for item in root_dir.iterdir():
                 if item.is_file() and self.is_supported_file(item):
                     discovered.append(item)
-            return sorted(discovered, key=_size_key)
+            return sorted(discovered, key=_priority_key)
 
         for cur_root, dirnames, filenames in os.walk(root_dir):
             dirnames[:] = [
@@ -127,8 +159,7 @@ class DocIndexingPipeline:
                 p = base / fname
                 if self.is_supported_file(p):
                     discovered.append(p)
-        # Index smallest files first so everyday receipts, notes, and short PDFs become searchable in seconds
-        return sorted(discovered, key=_size_key)
+        return sorted(discovered, key=_priority_key)
 
     def index_directory(
         self,
@@ -171,6 +202,10 @@ class DocIndexingPipeline:
                     if outcome == "cancelled":
                         summary["cancelled"] = 1
                         break
+                    if outcome == "indexed":
+                        cooldown_ms = int(getattr(self.settings, "indexing_batch_cooldown_ms", 0))
+                        if cooldown_ms > 0 and not self.is_root_cancelled(root_rec.id):
+                            time.sleep(cooldown_ms / 1000.0)
                     summary[outcome] = summary.get(outcome, 0) + 1
                 except ModelLoadError:
                     raise
@@ -204,7 +239,10 @@ class DocIndexingPipeline:
 
     def _index_one(self, fpath: Path, *, root_id: int | None, force: bool) -> str:
         canon = self.platform.normalize_path(fpath)
-        fid = self.platform.get_file_identity(fpath)
+        try:
+            fid = self.platform.get_file_identity(fpath)
+        except OSError:
+            return "skipped"
         if fid is None or fid.size_bytes == 0:
             return "skipped"
 
@@ -352,6 +390,9 @@ class DocIndexingPipeline:
     def reconcile_root(self, root_id: int, root_dir: Path, *, recursive: bool = True) -> dict[str, int]:
         """Match moved/renamed docs via NTFS identity (zero re-OCR/re-embed) and prune deleted files."""
         summary = {"moved": 0, "deleted": 0, "indexed": 0, "deduplicated": 0, "skipped": 0, "failed": 0}
+        if self._shutdown_event.is_set():
+            return summary
+        self._current_file = str(root_dir)
         db_files = self.doc_repo.list_files_by_root(root_id)
         db_by_path = {f["path"]: f for f in db_files}
         db_by_ntfs: dict[tuple[int, int], dict] = {}
@@ -362,8 +403,11 @@ class DocIndexingPipeline:
         disk_files = self._discover_files(root_dir, recursive=recursive)
         seen_ids: set[int] = set()
         to_index: list[Path] = []
+        incomplete_scan = False
 
         for fpath in disk_files:
+            if self._shutdown_event.is_set() or self.is_root_cancelled(root_id):
+                return summary
             canon = self.platform.normalize_path(fpath)
             existing = db_by_path.get(canon)
             if existing is not None:
@@ -380,7 +424,12 @@ class DocIndexingPipeline:
                     to_index.append(fpath)
                 continue
 
-            fid = self.platform.get_file_identity(fpath)
+            try:
+                fid = self.platform.get_file_identity(fpath)
+            except OSError:
+                incomplete_scan = True
+                summary["skipped"] += 1
+                continue
             if fid is None or fid.size_bytes == 0:
                 continue
 
@@ -409,11 +458,12 @@ class DocIndexingPipeline:
 
             to_index.append(fpath)
 
-        # Delete DB entries for files no longer on disk and GC orphan chunks/vectors
-        for f in db_files:
-            if int(f["id"]) not in seen_ids:
-                if self.doc_repo.delete_file_by_id(int(f["id"])):
-                    summary["deleted"] += 1
+        # Delete DB entries for files no longer on disk only on a complete, uninterrupted scan
+        if not incomplete_scan and not self._shutdown_event.is_set() and not self.is_root_cancelled(root_id):
+            for f in db_files:
+                if int(f["id"]) not in seen_ids:
+                    if self.doc_repo.delete_file_by_id(int(f["id"])):
+                        summary["deleted"] += 1
 
         # Index any genuinely new or modified documents
         if to_index:

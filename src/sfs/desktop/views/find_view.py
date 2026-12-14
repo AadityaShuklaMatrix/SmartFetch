@@ -429,7 +429,7 @@ class FindView(QWidget):
         self.container = container
         self.idle_manager = idle_manager
         self._mode: SearchMode = "all"
-        self._search_intent: SearchIntent = "filename"
+        self._search_intent: SearchIntent = "content"
         self._layout_mode: ViewLayoutMode = "list"
         self._seq_id: int = 0
         self._active_query: str = ""

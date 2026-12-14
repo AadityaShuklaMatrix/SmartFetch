@@ -186,27 +186,36 @@ def test_photo_reconcile_skips_unchanged_files_without_calling_index_file(
 
 
 def test_resource_profile_adapts_for_4gb_low_power_pc_and_respects_overrides(tmp_path: Path) -> None:
-    """4 GB / 2-core PCs get the 'light' profile automatically, while explicit overrides are respected."""
-    from sfs.platform.resources import apply_resource_profile, choose_resource_profile
+    """4 GB PCs get 'light' (1 ONNX thread); 16 GB Auto defaults to 'balanced' (~25% CPU) unless Performance is chosen."""
+    from sfs.platform.resources import apply_resource_profile, choose_resource_profile, profile_by_name
 
     light = choose_resource_profile(total_ram_gb=4.0, cpu_cores=2)
     assert light.name == "light"
     assert light.ingest_batch_size == 8
     assert light.idle_unload_seconds == 30.0
     assert light.doc_max_chunks_per_file == 40
+    assert light.onnx_intra_op_threads == 1
+    assert light.indexing_batch_cooldown_ms == 50
 
     balanced = choose_resource_profile(total_ram_gb=8.0, cpu_cores=4)
     assert balanced.name == "balanced"
     assert balanced.ingest_batch_size == 16
+    assert balanced.onnx_intra_op_threads == 1
 
-    perf = choose_resource_profile(total_ram_gb=16.0, cpu_cores=8)
+    auto_16gb = choose_resource_profile(total_ram_gb=16.0, cpu_cores=16)
+    assert auto_16gb.name == "balanced"
+    assert auto_16gb.onnx_intra_op_threads == 2
+
+    perf = profile_by_name("performance", total_ram_gb=16.0, cpu_cores=16)
     assert perf.name == "performance"
     assert perf.ingest_batch_size == 32
+    assert perf.onnx_intra_op_threads == 4
 
     s_auto = Settings(data_dir=tmp_path / "d1", models_dir=tmp_path / "m1")
     apply_resource_profile(s_auto, profile=light)
     assert s_auto.ingest_batch_size == 8
     assert s_auto.idle_unload_seconds == 30.0
+    assert s_auto.onnx_intra_op_threads == 1
 
     # Explicit user override is never clobbered
     s_override = Settings(data_dir=tmp_path / "d2", models_dir=tmp_path / "m2", ingest_batch_size=4)

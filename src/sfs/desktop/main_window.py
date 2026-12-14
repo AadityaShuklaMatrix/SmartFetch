@@ -26,6 +26,7 @@ from sfs.desktop.design import (
     COLORS,
     DARK_COLORS,
     SPACE,
+    ConfirmDialog,
     EmptyState,
     FeedbackBanner,
     IconButton,
@@ -401,9 +402,28 @@ class SmartVaultWindow(QMainWindow):
     def _maybe_schedule_onboarding(self) -> None:
         if os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
             return
-        if self.container.db.get_meta("onboarding_completed") == "1":
+        if self.container.db.get_meta("onboarding_completed") != "1":
+            QTimer.singleShot(250, self.show_onboarding_dialog)
             return
-        QTimer.singleShot(250, self.show_onboarding_dialog)
+        if self.container.db.get_meta("auto_paused_on_close") == "1":
+            QTimer.singleShot(300, self.prompt_resume_indexing)
+
+    def prompt_resume_indexing(self) -> bool:
+        """Ask the user whether to check for recently added files first and continue paused indexing."""
+        self.container.db.set_meta("auto_paused_on_close", "0")
+        dlg = ConfirmDialog(
+            "Continue Indexing?",
+            "Indexing was automatically paused when Smart Fetch closed.\n\n"
+            "Would you like to check for recently added files first and continue indexing in the background?",
+            confirm_text="Continue Indexing",
+            cancel_text="Keep Paused",
+            parent=self,
+        )
+        dlg.setStyleSheet(self.styleSheet())
+        if dlg.exec() == ConfirmDialog.DialogCode.Accepted:
+            self.folders_view.reconcile_all()
+            return True
+        return False
 
     def show_onboarding_dialog(self) -> SpotlightGuideOverlay:
         existing = getattr(self, "_guide_overlay", None)

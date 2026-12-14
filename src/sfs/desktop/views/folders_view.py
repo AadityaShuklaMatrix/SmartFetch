@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -137,6 +138,7 @@ class FoldersView(QWidget):
 
     counts_changed = Signal()
     busy_changed = Signal(bool, str)
+    _removal_done = Signal(int, str)
 
     def __init__(self, container: SfsContainer, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -158,8 +160,10 @@ class FoldersView(QWidget):
         self._syncing_selection = False
         self._reconcile_worker = None
         self._last_root_counts: tuple[int, int] = (-1, -1)
+        self._last_live_totals: tuple[int, int] = (-1, -1)
         self._folder_rows: dict[str, QWidget] = {}
         self._shutting_down = False
+        self._removal_done.connect(self._on_removal_done)
 
         # Poll live counts, current filename, and progress bars while any worker is active
         self._progress_timer = QTimer(self)
@@ -243,11 +247,14 @@ class FoldersView(QWidget):
         pp_top = QHBoxLayout()
         pp_top.setContentsMargins(0, 0, 0, 0)
         pp_top.setSpacing(8)
+        self._photo_type_badge = QLabel("Images")
+        self._photo_type_badge.setProperty("class", "typeBadge")
         self._photo_prog_lbl = QLabel("")
         self._photo_prog_lbl.setProperty("class", "panelProgressText")
         self._btn_pause_photos = QPushButton("Pause")
         self._btn_pause_photos.setProperty("class", "rowActionBtn")
         self._btn_pause_photos.clicked.connect(self._toggle_pause_photos)
+        pp_top.addWidget(self._photo_type_badge)
         pp_top.addWidget(self._photo_prog_lbl, 1)
         pp_top.addWidget(self._btn_pause_photos)
         self._photo_prog_bar = QProgressBar()
@@ -266,11 +273,14 @@ class FoldersView(QWidget):
         dp_top = QHBoxLayout()
         dp_top.setContentsMargins(0, 0, 0, 0)
         dp_top.setSpacing(8)
+        self._doc_type_badge = QLabel("Documents")
+        self._doc_type_badge.setProperty("class", "typeBadge")
         self._doc_prog_lbl = QLabel("")
         self._doc_prog_lbl.setProperty("class", "panelProgressText")
         self._btn_pause_docs = QPushButton("Pause")
         self._btn_pause_docs.setProperty("class", "rowActionBtn")
         self._btn_pause_docs.clicked.connect(self._toggle_pause_docs)
+        dp_top.addWidget(self._doc_type_badge)
         dp_top.addWidget(self._doc_prog_lbl, 1)
         dp_top.addWidget(self._btn_pause_docs)
         self._doc_prog_bar = QProgressBar()
@@ -506,6 +516,15 @@ class FoldersView(QWidget):
         prefix = root_norm.rstrip("\\/")
         return file_norm == prefix or file_norm.startswith(prefix + os.sep)
 
+    def _folder_state_key(self, path_str: str) -> str:
+        return "folder_state:" + os.path.normcase(os.path.normpath(path_str))
+
+    def _set_folder_state(self, path_str: str, state: str) -> None:
+        self.container.db.set_meta(self._folder_state_key(path_str), state)
+
+    def _get_folder_state(self, path_str: str) -> str | None:
+        return self.container.db.get_meta(self._folder_state_key(path_str))
+
     def _compute_row_status(
         self,
         path_str: str,
@@ -529,6 +548,8 @@ class FoldersView(QWidget):
         reconciling = self._reconcile_worker is not None
 
         if photo_active or doc_active or reconciling:
+            if reconciling and photo_paused and doc_paused:
+                return ("Paused", "paused", "Re-sync paused", None)
             if (photo_active and photo_paused and not (doc_active and not doc_paused)) or (
                 doc_active and doc_paused and not (photo_active and not photo_paused)
             ):
@@ -540,6 +561,14 @@ class FoldersView(QWidget):
         error_detail = self._root_errors.get(norm)
         if error_detail:
             return ("Needs attention", "error", "Indexing error", error_detail)
+
+        persisted = self._get_folder_state(path_str)
+        if persisted == "error":
+            return ("Needs attention", "error", "Previous indexing error", None)
+        if persisted == "indexing":
+            if photo_paused or doc_paused:
+                return ("Paused", "paused", "Indexing paused (incomplete)", None)
+            return ("Incomplete", "paused", "Stopped early — click Re-sync", None)
 
         if photo_count > 0 or doc_count > 0:
             return ("Indexed", "ready", self._format_updated(newest_mtime_ns), None)
@@ -569,6 +598,29 @@ class FoldersView(QWidget):
         if isinstance(updated_lbl, QLabel):
             updated_lbl.setText(updated_text)
             updated_lbl.setToolTip(error_detail or updated_text)
+
+    def _refresh_row_counts(self) -> None:
+        """Update per-folder photo/doc count labels in-place using fast SQL aggregates."""
+        for row in self._folder_rows.values():
+            path_str = getattr(row, "_path_str", None)
+            if not path_str:
+                continue
+            p_root = getattr(row, "_photo_root_id", None)
+            d_root = getattr(row, "_doc_root_id", None)
+            if p_root is not None and hasattr(row, "_image_count_lbl"):
+                p_cnt, p_mtime = self.container.file_repo.get_prefix_summary(path_str)
+                row._photo_count = p_cnt
+                row._image_count_lbl.setText(str(p_cnt))
+                if p_mtime is not None:
+                    prev = getattr(row, "_newest_mtime_ns", None)
+                    row._newest_mtime_ns = p_mtime if prev is None else max(prev, p_mtime)
+            if d_root is not None and hasattr(row, "_doc_count_lbl"):
+                d_cnt, _ocr_cnt, d_mtime = self.container.doc_repo.get_root_summary(int(d_root))
+                row._doc_count = d_cnt
+                row._doc_count_lbl.setText(str(d_cnt))
+                if d_mtime is not None:
+                    prev = getattr(row, "_newest_mtime_ns", None)
+                    row._newest_mtime_ns = d_mtime if prev is None else max(prev, d_mtime)
 
     def _refresh_row_statuses(self) -> None:
         for index in range(self._folder_list.count()):
@@ -619,7 +671,10 @@ class FoldersView(QWidget):
         rec_busy = self._reconcile_worker is not None
 
         if rec_busy:
-            self.busy_changed.emit(True, "Re-syncing...")
+            if self.container.pipeline.is_paused and self.container.doc_pipeline.is_paused:
+                self.busy_changed.emit(False, "Paused")
+            else:
+                self.busy_changed.emit(True, "Re-syncing...")
         elif photo_busy and doc_busy:
             self.busy_changed.emit(True, "Indexing Photos & Docs...")
         elif photo_busy:
@@ -650,31 +705,21 @@ class FoldersView(QWidget):
         item.setSizeHint(QSize(0, 76))
 
         photo_count = 0
-        photo_records = []
+        photo_newest: int | None = None
         if photo_root_id is not None:
             try:
-                photo_records = self.container.file_repo.list_files_under_prefix(path_str)
-                photo_count = len(photo_records)
+                photo_count, photo_newest = self.container.file_repo.get_prefix_summary(path_str)
             except Exception as exc:
                 logger.exception("Could not read photo metadata for folder: %s", path_str)
                 self.show_error(f"Could not read folder metadata: {exc}")
 
         doc_count = 0
         ocr_count = 0
-        newest_mtime_ns: int | None = None
+        newest_mtime_ns: int | None = photo_newest
         if doc_root_id is not None:
-            doc_files = self.container.doc_repo.list_files_by_root(int(doc_root_id))
-            doc_count = len(doc_files)
-            ocr_count = sum(1 for r in doc_files if int(r.get("ocr_pages", 0) or 0) > 0)
-            mtimes = [int(r["mtime_ns"]) for r in doc_files if r.get("mtime_ns")]
-            if mtimes:
-                newest_mtime_ns = max(mtimes)
-
-        if photo_root_id is not None:
-            mtimes = [r.mtime_ns for r in photo_records]
-            if mtimes:
-                candidate = max(mtimes)
-                newest_mtime_ns = candidate if newest_mtime_ns is None else max(newest_mtime_ns, candidate)
+            doc_count, ocr_count, doc_newest = self.container.doc_repo.get_root_summary(int(doc_root_id))
+            if doc_newest is not None:
+                newest_mtime_ns = doc_newest if newest_mtime_ns is None else max(newest_mtime_ns, doc_newest)
 
         row = QWidget()
         row.setProperty("class", "folderRow")
@@ -778,6 +823,10 @@ class FoldersView(QWidget):
         lay.addWidget(status_wrap)
 
         row._checkbox = checkbox
+        row._image_count_lbl = image_count
+        row._doc_count_lbl = doc_count_lbl
+        row._photo_root_id = photo_root_id
+        row._doc_root_id = doc_root_id
         row._status_badge = status_badge
         row._updated_lbl = updated
         row._path_str = path_str
@@ -844,18 +893,28 @@ class FoldersView(QWidget):
         photo_paused = self.container.pipeline.is_paused
         self._btn_pause_photos.setText("Resume" if photo_paused else "Pause")
         n_photo_workers = len(self._active_photo_workers)
-        if n_photo_workers > 0 or p_status.current_file or p_status.queued > 0:
+        photo_reconciling = bool(getattr(self.container.reconciler, "is_reconciling", False))
+        if (
+            n_photo_workers > 0
+            or photo_reconciling
+            or p_status.current_file
+            or p_status.queued > 0
+            or photo_paused
+        ):
             self._photo_count_lbl.setText(
                 f"{photos} photo{'s' if photos != 1 else ''} • {p_status.processed} processed"
             )
             if photo_paused:
-                self._photo_prog_lbl.setText(f"Paused — Photos ({photos} indexed)")
+                self._photo_prog_lbl.setText(f"Paused ({photos} indexed)")
                 self._photo_prog_bar.setRange(0, 1)
                 self._photo_prog_bar.setValue(0)
             else:
-                cur_name = Path(p_status.current_file).name if p_status.current_file else "Scanning..."
+                cur_p = Path(p_status.current_file) if p_status.current_file else None
+                folder_name = cur_p.parent.name if cur_p and cur_p.parent.name else "Scanning..."
+                cur_name = cur_p.name if cur_p else ""
+                file_part = f": {cur_name}" if cur_name else ""
                 folder_note = f" • {n_photo_workers} folders" if n_photo_workers > 1 else ""
-                self._photo_prog_lbl.setText(f"Indexing Photos: {cur_name} ({photos} indexed{folder_note})")
+                self._photo_prog_lbl.setText(f"{folder_name}{file_part} ({photos} indexed{folder_note})")
                 self._photo_prog_bar.setRange(0, 0)
             self._photo_prog_wrap.show()
         else:
@@ -867,7 +926,7 @@ class FoldersView(QWidget):
         doc_paused = self.container.doc_pipeline.is_paused
         self._btn_pause_docs.setText("Resume" if doc_paused else "Pause")
         n_doc_workers = len(self._active_doc_workers)
-        if n_doc_workers > 0 or d_status.indexing:
+        if n_doc_workers > 0 or self._reconcile_worker is not None or d_status.indexing or doc_paused:
             folder_note = f" • {n_doc_workers} folders" if n_doc_workers > 1 else ""
             if d_status.total_to_index > 0:
                 self._doc_count_lbl.setText(
@@ -877,12 +936,14 @@ class FoldersView(QWidget):
                 self._doc_prog_bar.setValue(min(d_status.processed, d_status.total_to_index))
                 if doc_paused:
                     self._doc_prog_lbl.setText(
-                        f"Paused — Documents ({d_status.processed}/{d_status.total_to_index}) • {chunks} chunks"
+                        f"Paused ({d_status.processed}/{d_status.total_to_index}) • {chunks} chunks"
                     )
                 else:
-                    cur_name = Path(d_status.current_file).name if d_status.current_file else "Processing..."
+                    cur_d = Path(d_status.current_file) if d_status.current_file else None
+                    folder_name = cur_d.parent.name if cur_d and cur_d.parent.name else "Processing"
+                    cur_name = cur_d.name if cur_d else "Processing..."
                     self._doc_prog_lbl.setText(
-                        f"Indexing Documents ({d_status.processed}/{d_status.total_to_index}): {cur_name} • {chunks} chunks{folder_note}"
+                        f"{folder_name} ({d_status.processed}/{d_status.total_to_index}): {cur_name} • {chunks} chunks{folder_note}"
                     )
             else:
                 self._doc_count_lbl.setText(
@@ -891,10 +952,12 @@ class FoldersView(QWidget):
                 if doc_paused:
                     self._doc_prog_bar.setRange(0, 1)
                     self._doc_prog_bar.setValue(0)
-                    self._doc_prog_lbl.setText("Paused — Documents")
+                    self._doc_prog_lbl.setText("Paused")
                 else:
                     self._doc_prog_bar.setRange(0, 0)
-                    self._doc_prog_lbl.setText(f"Scanning documents...{folder_note}")
+                    scan_folder = Path(d_status.current_file).name if d_status.current_file else ""
+                    scan_label = f"Scanning {scan_folder}..." if scan_folder else "Scanning..."
+                    self._doc_prog_lbl.setText(f"{scan_label}{folder_note}")
             self._doc_prog_wrap.show()
         else:
             self._doc_count_lbl.setText(
@@ -917,6 +980,9 @@ class FoldersView(QWidget):
 
         self._summary_photos._value_label.setText(str(photos))
         self._summary_docs._value_label.setText(str(docs))
+        if (photos, docs) != self._last_live_totals:
+            self._last_live_totals = (photos, docs)
+            self._refresh_row_counts()
         merged_paths = {
             os.path.normcase(r.path)
             for r in self.container.root_repo.list_roots()
@@ -926,7 +992,7 @@ class FoldersView(QWidget):
         }
         self._summary_roots._value_label.setText(str(len(merged_paths)))
         if self._reconcile_worker is not None:
-            self._summary_sync._value_label.setText("Re-syncing")
+            self._summary_sync._value_label.setText("Paused" if (photo_paused and doc_paused) else "Re-syncing")
         elif any_bg_active:
             all_active_paused = (
                 (n_photo_workers > 0 or bool(p_status.current_file) or p_status.queued > 0)
@@ -949,18 +1015,32 @@ class FoldersView(QWidget):
         self._refresh_row_statuses()
         self._emit_busy_state()
 
+    def _sync_resync_banner(self) -> None:
+        if self._reconcile_worker is None:
+            return
+        if self.container.pipeline.is_paused and self.container.doc_pipeline.is_paused:
+            self._show_banner("Re-syncing paused. Click Resume to continue.")
+        else:
+            self._show_banner("Re-syncing watched folders in parallel...")
+
     def _toggle_pause_photos(self) -> None:
         if self.container.pipeline.is_paused:
             self.container.pipeline.resume()
+            self.container.db.set_meta("photos_paused", "0")
         else:
             self.container.pipeline.pause()
+            self.container.db.set_meta("photos_paused", "1")
+        self._sync_resync_banner()
         self._update_count_labels()
 
     def _toggle_pause_docs(self) -> None:
         if self.container.doc_pipeline.is_paused:
             self.container.doc_pipeline.resume()
+            self.container.db.set_meta("docs_paused", "0")
         else:
             self.container.doc_pipeline.pause()
+            self.container.db.set_meta("docs_paused", "1")
+        self._sync_resync_banner()
         self._update_count_labels()
 
     def _poll_live_progress(self) -> None:
@@ -975,7 +1055,14 @@ class FoldersView(QWidget):
         self.counts_changed.emit()
 
     def _pick_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Select Folder to Watch")
+        was_active = self._progress_timer.isActive()
+        if was_active:
+            self._progress_timer.stop()
+        try:
+            folder = QFileDialog.getExistingDirectory(self, "Select Folder to Watch")
+        finally:
+            if was_active and not self._shutting_down:
+                self._progress_timer.start()
         if folder:
             self.enqueue_folders([folder], "both")
 
@@ -987,6 +1074,12 @@ class FoldersView(QWidget):
         """Launch multi-threaded Photo and/or Document workers for all dropped folders simultaneously."""
         if not folders:
             return
+        if kind in ("both", "photos") and self.container.pipeline.is_paused:
+            self.container.pipeline.resume()
+            self.container.db.set_meta("photos_paused", "0")
+        if kind in ("both", "docs") and self.container.doc_pipeline.is_paused:
+            self.container.doc_pipeline.resume()
+            self.container.db.set_meta("docs_paused", "0")
         for folder in folders:
             if kind in ("both", "photos"):
                 self._launch_photo_worker(folder)
@@ -997,6 +1090,7 @@ class FoldersView(QWidget):
 
     def _launch_photo_worker(self, folder: str) -> None:
         norm = os.path.normcase(os.path.normpath(folder))
+        self._set_folder_state(folder, "indexing")
         self._root_errors.pop(norm, None)
         self._last_sync_error = None
         worker = make_qt_index_worker(self.container, folder, "photos")
@@ -1011,6 +1105,7 @@ class FoldersView(QWidget):
 
     def _launch_doc_worker(self, folder: str) -> None:
         norm = os.path.normcase(os.path.normpath(folder))
+        self._set_folder_state(folder, "indexing")
         self._root_errors.pop(norm, None)
         self._last_sync_error = None
         worker = make_qt_index_worker(self.container, folder, "docs")
@@ -1031,6 +1126,9 @@ class FoldersView(QWidget):
         if norm:
             self._completed_roots.add(norm)
             self._root_errors.pop(norm, None)
+            if not summary.get("cancelled") and not summary.get("failed"):
+                if norm not in self._active_doc_roots.values():
+                    self._set_folder_state(norm, "indexed")
         self._last_sync_at = datetime.now()
         self._last_sync_error = None
         self.container.monitor.sync_roots()
@@ -1048,6 +1146,7 @@ class FoldersView(QWidget):
             return
         if norm:
             self._root_errors[norm] = err
+            self._set_folder_state(norm, "error")
         self._last_sync_error = err
         logger.error("Photo indexing failed: %s", err)
         self.show_error(f"Photo indexing failed: {err}")
@@ -1074,6 +1173,8 @@ class FoldersView(QWidget):
             if norm:
                 self._completed_roots.add(norm)
                 self._root_errors.pop(norm, None)
+                if not summary.get("cancelled") and norm not in self._active_photo_roots.values():
+                    self._set_folder_state(norm, "indexed")
             self._last_sync_at = datetime.now()
             self._last_sync_error = None
             self._show_banner(
@@ -1090,6 +1191,7 @@ class FoldersView(QWidget):
             return
         if norm:
             self._root_errors[norm] = err
+            self._set_folder_state(norm, "error")
         self._last_sync_error = err
         logger.error("Document indexing failed: %s", err)
         self.show_error(f"Document indexing failed: {err}")
@@ -1131,7 +1233,7 @@ class FoldersView(QWidget):
         folder_names = [item.text() for item in items]
         if not self._confirm_remove_folders(folder_names):
             return
-        removed_count = 0
+        to_remove: list[tuple[int | None, int | None, str | None]] = []
         for item in items:
             path_str = item.data(_PATH_ROLE)
             if path_str:
@@ -1142,13 +1244,64 @@ class FoldersView(QWidget):
             photo_id, doc_id = ids
             if photo_id is not None:
                 self.container.pipeline.cancel_root(int(photo_id))
-                self.container.root_repo.remove_root(int(photo_id), purge_files=True)
-                self.container.monitor.sync_roots()
             if doc_id is not None:
-                self.container.doc_pipeline.remove_root(int(doc_id))
-            removed_count += 1
+                self.container.doc_pipeline.cancel_root(int(doc_id))
+            to_remove.append((photo_id, doc_id, str(path_str) if path_str else None))
+
+        bg_active = bool(
+            len(to_remove) > 1
+            or self._reconcile_worker is not None
+            or self._active_photo_workers
+            or self._active_doc_workers
+            or self.container.doc_pipeline.get_status().indexing
+        )
+
+        def _do_purge() -> None:
+            for photo_id, doc_id, _p in to_remove:
+                if photo_id is not None:
+                    self.container.root_repo.remove_root(int(photo_id), purge_files=True)
+                    self.container.monitor.sync_roots()
+                if doc_id is not None:
+                    self.container.doc_pipeline.remove_root(int(doc_id))
+
+        if bg_active:
+            # Never block the Qt UI thread on SQLite write lock / watchdog while re-syncing
+            for item in items:
+                row_idx = self._folder_list.row(item)
+                if row_idx >= 0:
+                    self._folder_list.takeItem(row_idx)
+            self._update_selection_footer()
+            self._show_banner("Removing folder(s) from index in background...")
+
+            def _bg_worker() -> None:
+                err_msg = ""
+                try:
+                    _do_purge()
+                except Exception as exc:
+                    logger.exception("Background folder removal failed")
+                    err_msg = str(exc)
+                finally:
+                    if not self._shutting_down:
+                        self._removal_done.emit(len(to_remove), err_msg)
+
+            threading.Thread(target=_bg_worker, name="sfs-remove-folder", daemon=True).start()
+        else:
+            err_msg = ""
+            try:
+                _do_purge()
+            except Exception as exc:
+                logger.exception("Folder removal failed")
+                err_msg = str(exc)
+            self._on_removal_done(len(to_remove), err_msg)
+
+    def _on_removal_done(self, removed_count: int, error_msg: str = "") -> None:
+        if self._shutting_down:
+            return
         self.refresh_lists()
         self.counts_changed.emit()
+        if error_msg:
+            self.show_error(f"Could not finish removing folder(s): {error_msg}")
+            return
         self._show_banner(
             f"Removed {removed_count} watched folder{'s' if removed_count != 1 else ''} "
             "from SmartVault (original files on disk were not modified)."
@@ -1159,6 +1312,12 @@ class FoldersView(QWidget):
             return
         self.container.pipeline.resume()
         self.container.doc_pipeline.resume()
+        self.container.db.set_meta("photos_paused", "0")
+        self.container.db.set_meta("docs_paused", "0")
+        for index in range(self._folder_list.count()):
+            path_str = self._folder_list.item(index).data(_PATH_ROLE)
+            if path_str:
+                self._set_folder_state(str(path_str), "indexing")
         self._last_sync_error = None
         self._root_errors.clear()
         self._btn_resync.setEnabled(False)
@@ -1180,7 +1339,9 @@ class FoldersView(QWidget):
         for index in range(self._folder_list.count()):
             path_str = self._folder_list.item(index).data(_PATH_ROLE)
             if path_str:
-                self._completed_roots.add(os.path.normcase(os.path.normpath(str(path_str))))
+                norm = os.path.normcase(os.path.normpath(str(path_str)))
+                self._completed_roots.add(norm)
+                self._set_folder_state(norm, "indexed")
         self._btn_resync.setEnabled(True)
         self.refresh_lists()
         self.counts_changed.emit()
@@ -1199,9 +1360,23 @@ class FoldersView(QWidget):
         self._emit_busy_state()
 
     def shutdown(self) -> None:
-        """Stop UI polling and finish worker activity before the shared container closes."""
+        """Auto-pause active indexing, stop UI polling, and finish worker activity before DB closes."""
         if self._shutting_down:
             return
         self._shutting_down = True
         self._progress_timer.stop()
+        was_active = bool(
+            self._active_photo_workers
+            or self._active_doc_workers
+            or self._reconcile_worker is not None
+            or self.container.doc_pipeline.get_status().indexing
+            or self.container.pipeline.get_status().current_file
+            or getattr(self.container.reconciler, "is_reconciling", False)
+        )
+        if was_active:
+            self.container.pipeline.pause()
+            self.container.doc_pipeline.pause()
+            self.container.db.set_meta("photos_paused", "1")
+            self.container.db.set_meta("docs_paused", "1")
+            self.container.db.set_meta("auto_paused_on_close", "1")
         shutdown_indexing_workers(self.container)

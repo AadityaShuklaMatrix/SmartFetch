@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QCursor
+from PySide6.QtGui import QCursor, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from sfs.__version__ import APP_MOTTO, APP_NAME
-from sfs.desktop.drag_drop import FolderDropZone
+from sfs.desktop.drag_drop import FolderDropZone, extract_dropped_folders
 
 class HomeView(QWidget):
     """Home screen with primary search, live results, and folder drop zone."""
@@ -30,7 +30,8 @@ class HomeView(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._search_intent = "filename"
+        self.setAcceptDrops(True)
+        self._search_intent = "content"
         self._results_view: QWidget | None = None
         self._search_debounce = QTimer(self)
         self._search_debounce.setSingleShot(True)
@@ -163,3 +164,36 @@ class HomeView(QWidget):
     def focus_search_input(self) -> None:
         self._search_input.setFocus()
         self._search_input.selectAll()
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if extract_dropped_folders(event.mimeData()):
+            self._drop_zone.setProperty("dragActive", True)
+            self._drop_zone.style().unpolish(self._drop_zone)
+            self._drop_zone.style().polish(self._drop_zone)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if extract_dropped_folders(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        self._drop_zone.setProperty("dragActive", False)
+        self._drop_zone.style().unpolish(self._drop_zone)
+        self._drop_zone.style().polish(self._drop_zone)
+        event.accept()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        self._drop_zone.setProperty("dragActive", False)
+        self._drop_zone.style().unpolish(self._drop_zone)
+        self._drop_zone.style().polish(self._drop_zone)
+        folders = extract_dropped_folders(event.mimeData())
+        if folders:
+            event.acceptProposedAction()
+            # Defer via singleShot(0) so Windows Explorer OLE DoDragDrop never freezes
+            QTimer.singleShot(0, lambda paths=folders: self.folders_dropped_on_home.emit(paths))
+        else:
+            event.ignore()

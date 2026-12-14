@@ -193,6 +193,8 @@ def run_smartvault_window(data_dir: Path | None = None) -> int:
         rec_errors: list[str] = []
 
         def _rec_photos() -> None:
+            if container.pipeline.is_paused:
+                return
             try:
                 container.reconciler.reconcile_all_roots()
             except Exception as exc:
@@ -200,6 +202,8 @@ def run_smartvault_window(data_dir: Path | None = None) -> int:
                 rec_errors.append(f"Photos sync: {exc}")
 
         def _rec_docs() -> None:
+            if container.doc_pipeline.is_paused:
+                return
             try:
                 container.doc_pipeline.reconcile_all_roots()
             except Exception as exc:

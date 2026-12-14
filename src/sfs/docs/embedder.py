@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 from typing import Protocol, Sequence
 
@@ -38,13 +39,16 @@ class OnnxBgeTextEmbedder:
         cache_dir: Path | None = None,
         enable_cpu_mem_arena: bool = False,
         max_length: int = 512,
+        intra_op_num_threads: int = 2,
     ) -> None:
         self.repo_id = repo_id
         self._dim = dim
         self.cache_dir = cache_dir
         self.enable_cpu_mem_arena = enable_cpu_mem_arena
         self.max_length = max_length
+        self.intra_op_num_threads = max(1, int(intra_op_num_threads))
         self._lock = threading.RLock()
+        self._query_waiting = 0
         self._session = None
         self._tokenizer = None
         self._input_names: set[str] = set()
@@ -104,6 +108,9 @@ class OnnxBgeTextEmbedder:
 
             opts = ort.SessionOptions()
             opts.enable_cpu_mem_arena = self.enable_cpu_mem_arena
+            if self.intra_op_num_threads > 0:
+                opts.intra_op_num_threads = int(self.intra_op_num_threads)
+            opts.inter_op_num_threads = 1
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             # Stop ONNX worker threads from busy-spinning CPU cores while idle between inferences
             opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
@@ -116,17 +123,19 @@ class OnnxBgeTextEmbedder:
             self._tokenizer = tokenizer
             self._session = session
 
-    def _encode_batch(self, texts: Sequence[str], batch_size: int = 16) -> np.ndarray:
+    def _encode_batch(self, texts: Sequence[str], batch_size: int = 8, *, is_query: bool = False) -> np.ndarray:
         if not texts:
             return np.zeros((0, self._dim), dtype=np.float32)
 
-        with self._lock:
-            self._ensure_loaded()
-            assert self._tokenizer is not None and self._session is not None
-
-            all_vecs: list[np.ndarray] = []
-            for i in range(0, len(texts), batch_size):
-                batch = list(texts[i : i + batch_size])
+        all_vecs: list[np.ndarray] = []
+        for i in range(0, len(texts), batch_size):
+            # Yield briefly between mini-batches so user search queries cut straight to the front
+            if not is_query and self._query_waiting > 0:
+                time.sleep(0.02)
+            batch = list(texts[i : i + batch_size])
+            with self._lock:
+                self._ensure_loaded()
+                assert self._tokenizer is not None and self._session is not None
                 encoded = self._tokenizer.encode_batch(batch)
                 input_ids = np.array([e.ids for e in encoded], dtype=np.int64)
                 attention_mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
@@ -146,14 +155,18 @@ class OnnxBgeTextEmbedder:
                 pooled = pooled / np.clip(norms, 1e-12, None)
                 all_vecs.append(pooled)
 
-            return np.vstack(all_vecs).astype(np.float32)
+        return np.vstack(all_vecs).astype(np.float32)
 
     def embed_documents(self, texts: Sequence[str]) -> np.ndarray:
-        return self._encode_batch(texts)
+        return self._encode_batch(texts, batch_size=8, is_query=False)
 
     def embed_query(self, query: str) -> np.ndarray:
         prefixed = f"{_BGE_QUERY_PREFIX}{query.strip()}"
-        return self._encode_batch([prefixed])[0]
+        self._query_waiting += 1
+        try:
+            return self._encode_batch([prefixed], batch_size=1, is_query=True)[0]
+        finally:
+            self._query_waiting = max(0, self._query_waiting - 1)
 
     def unload(self) -> None:
         with self._lock:

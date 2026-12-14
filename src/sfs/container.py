@@ -50,12 +50,14 @@ class SfsContainer:
             cache_dir=self.settings.model_cache_dir,
             use_directml=self.settings.use_directml,
             enable_cpu_mem_arena=self.settings.onnx_enable_cpu_mem_arena,
+            intra_op_num_threads=self.settings.onnx_intra_op_threads,
         )
         self.text_embedder = text_embedder or OnnxBgeTextEmbedder(
             repo_id=self.settings.doc_repo_id,
             dim=self.settings.doc_dim,
             cache_dir=self.settings.model_cache_dir,
             enable_cpu_mem_arena=self.settings.onnx_enable_cpu_mem_arena,
+            intra_op_num_threads=self.settings.onnx_intra_op_threads,
         )
         self.ocr_backend = ocr_backend or WinRtOcrBackend()
 
@@ -72,6 +74,7 @@ class SfsContainer:
         if saved_profile in ("auto", "light", "balanced", "performance"):
             self.settings.resource_profile = saved_profile
             self.resource_profile = apply_resource_profile(self.settings, force=True)
+            self._apply_onnx_thread_budget()
         self.root_repo = WatchRootRepository(self.db)
         self.file_repo = FileRepository(self.db)
         self.search_repo = SearchRepository(self.db)
@@ -125,6 +128,18 @@ class SfsContainer:
             candidate_pool=self.settings.doc_binary_candidate_pool,
             min_semantic_similarity=self.settings.doc_min_semantic_similarity,
         )
+        # Restore persisted user Pause decisions across app sessions
+        if self.db.get_meta("photos_paused") == "1":
+            self.pipeline.pause()
+        if self.db.get_meta("docs_paused") == "1":
+            self.doc_pipeline.pause()
+
+    def _apply_onnx_thread_budget(self) -> None:
+        threads = max(1, int(self.settings.onnx_intra_op_threads))
+        if hasattr(self.vision_embedder, "_intra_op_num_threads"):
+            self.vision_embedder._intra_op_num_threads = threads
+        if hasattr(self.text_embedder, "intra_op_num_threads"):
+            self.text_embedder.intra_op_num_threads = threads
 
     def start_background_services(self, reconcile_on_start: bool = True) -> None:
         self.pipeline.start_worker()

@@ -28,6 +28,8 @@ class ResourceProfile:
     idle_unload_seconds: float
     doc_max_pages_per_pdf: int
     doc_max_chunks_per_file: int
+    onnx_intra_op_threads: int = 2
+    indexing_batch_cooldown_ms: int = 15
     low_memory_mode: bool = True
     onnx_enable_cpu_mem_arena: bool = False
 
@@ -71,45 +73,14 @@ def choose_resource_profile(
     total_ram_gb: float | None = None,
     cpu_cores: int | None = None,
 ) -> ResourceProfile:
-    """Select an indexing profile so 4 GB RAM / low-power CPUs stay smooth without stuttering."""
+    """Select an indexing profile so background indexing never starves the OS or UI."""
     ram = detect_total_ram_gb() if total_ram_gb is None else float(total_ram_gb)
     cores = detect_cpu_cores() if cpu_cores is None else max(1, int(cpu_cores))
 
     if ram <= 6.0 or cores <= 2:
-        return ResourceProfile(
-            name="light",
-            total_ram_gb=ram,
-            cpu_cores=cores,
-            ingest_batch_size=8,
-            idle_unload_seconds=30.0,
-            doc_max_pages_per_pdf=30,
-            doc_max_chunks_per_file=40,
-            low_memory_mode=True,
-            onnx_enable_cpu_mem_arena=False,
-        )
-    if ram <= 12.0 or cores <= 4:
-        return ResourceProfile(
-            name="balanced",
-            total_ram_gb=ram,
-            cpu_cores=cores,
-            ingest_batch_size=16,
-            idle_unload_seconds=60.0,
-            doc_max_pages_per_pdf=50,
-            doc_max_chunks_per_file=60,
-            low_memory_mode=True,
-            onnx_enable_cpu_mem_arena=False,
-        )
-    return ResourceProfile(
-        name="performance",
-        total_ram_gb=ram,
-        cpu_cores=cores,
-        ingest_batch_size=32,
-        idle_unload_seconds=120.0,
-        doc_max_pages_per_pdf=60,
-        doc_max_chunks_per_file=80,
-        low_memory_mode=True,
-        onnx_enable_cpu_mem_arena=False,
-    )
+        return profile_by_name("light", total_ram_gb=ram, cpu_cores=cores)
+    # Default Auto to 'balanced' even on 16 GB+ laptops so background indexing stays ~25% CPU
+    return profile_by_name("balanced", total_ram_gb=ram, cpu_cores=cores)
 
 
 def profile_by_name(
@@ -131,6 +102,8 @@ def profile_by_name(
             idle_unload_seconds=30.0,
             doc_max_pages_per_pdf=30,
             doc_max_chunks_per_file=40,
+            onnx_intra_op_threads=1,
+            indexing_batch_cooldown_ms=50,
         )
     if key == "balanced":
         return ResourceProfile(
@@ -141,6 +114,8 @@ def profile_by_name(
             idle_unload_seconds=60.0,
             doc_max_pages_per_pdf=50,
             doc_max_chunks_per_file=60,
+            onnx_intra_op_threads=max(1, min(2, cores // 4)),
+            indexing_batch_cooldown_ms=15,
         )
     if key == "performance":
         return ResourceProfile(
@@ -151,6 +126,8 @@ def profile_by_name(
             idle_unload_seconds=120.0,
             doc_max_pages_per_pdf=60,
             doc_max_chunks_per_file=80,
+            onnx_intra_op_threads=max(2, min(4, cores // 3)),
+            indexing_batch_cooldown_ms=0,
         )
     return choose_resource_profile(total_ram_gb=ram, cpu_cores=cores)
 
@@ -173,6 +150,10 @@ def apply_resource_profile(
             settings.doc_max_pages_per_pdf = chosen.doc_max_pages_per_pdf
         if force or "doc_max_chunks_per_file" not in settings.model_fields_set:
             settings.doc_max_chunks_per_file = chosen.doc_max_chunks_per_file
+        if force or "onnx_intra_op_threads" not in settings.model_fields_set:
+            settings.onnx_intra_op_threads = chosen.onnx_intra_op_threads
+        if force or "indexing_batch_cooldown_ms" not in settings.model_fields_set:
+            settings.indexing_batch_cooldown_ms = chosen.indexing_batch_cooldown_ms
         if force or "low_memory_mode" not in settings.model_fields_set:
             settings.low_memory_mode = chosen.low_memory_mode
         if force or "onnx_enable_cpu_mem_arena" not in settings.model_fields_set:

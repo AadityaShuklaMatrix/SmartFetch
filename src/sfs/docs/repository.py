@@ -301,6 +301,28 @@ class DocRepository:
         ).fetchone()
         return dict(row) if row else None
 
+    def get_root_summary(self, root_id: int) -> tuple[int, int, int | None]:
+        """Return (doc_count, ocr_count, newest_mtime_ns) for root_id using a single fast SQL aggregate."""
+        row = self.db.get_conn().execute(
+            """
+            SELECT
+                COUNT(*) AS cnt,
+                SUM(CASE WHEN COALESCE(c.ocr_pages, 0) > 0 THEN 1 ELSE 0 END) AS ocr_cnt,
+                MAX(f.mtime_ns) AS max_mtime
+            FROM doc_files f
+            LEFT JOIN doc_contents c ON c.id = f.content_id
+            WHERE f.root_id = ?
+            """,
+            (root_id,),
+        ).fetchone()
+        if row is None:
+            return (0, 0, None)
+        return (
+            int(row["cnt"] or 0),
+            int(row["ocr_cnt"] or 0),
+            int(row["max_mtime"]) if row["max_mtime"] is not None else None,
+        )
+
     def list_files_by_root(self, root_id: int) -> list[dict[str, Any]]:
         rows = self.db.get_conn().execute(
             "SELECT * FROM doc_files WHERE root_id = ?", (root_id,)

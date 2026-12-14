@@ -224,7 +224,18 @@ def fluent_icon(
 
 
 def make_app_icon() -> QIcon:
-    """Crisp SmartVault brand icon using the Primary blue (#2563EB) token."""
+    """Return the official Smart Fetch app icon (.ico/.svg), falling back to a vector badge."""
+    try:
+        from sfs.desktop.platform_win import resolve_app_icon_path
+
+        icon_path = resolve_app_icon_path()
+        if icon_path is not None and icon_path.is_file():
+            loaded = QIcon(str(icon_path))
+            if not loaded.isNull():
+                return loaded
+    except Exception:
+        pass
+
     pix = QPixmap(64, 64)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)

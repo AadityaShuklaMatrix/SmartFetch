@@ -461,6 +461,22 @@ class FileRepository:
         ).fetchall()
         return [self._row_to_record(row) for row in rows]
 
+    def get_prefix_summary(self, root_prefix: str) -> tuple[int, int | None]:
+        """Return (photo_count, newest_mtime_ns) under root_prefix using a single fast SQL aggregate."""
+        clean = os.path.normcase(root_prefix.rstrip("\\/"))
+        like_pat = clean.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "\\" + os.sep + "%"
+        row = self.db.get_conn().execute(
+            """
+            SELECT COUNT(*) AS cnt, MAX(mtime_ns) AS max_mtime
+            FROM files
+            WHERE LOWER(path) = ? OR LOWER(path) LIKE ? ESCAPE '\\'
+            """,
+            (clean, like_pat),
+        ).fetchone()
+        if row is None:
+            return (0, None)
+        return (int(row["cnt"] or 0), int(row["max_mtime"]) if row["max_mtime"] is not None else None)
+
     def list_files_under_prefix(self, root_prefix: str) -> list[FileRecord]:
         norm_prefix = os.path.normcase(root_prefix.rstrip("\\/")) + os.sep
         rows = self.db.get_conn().execute(_FILE_JOIN_SQL).fetchall()
