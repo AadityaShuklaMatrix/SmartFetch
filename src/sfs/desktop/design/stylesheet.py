@@ -2,25 +2,57 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import sys
 from typing import Literal
 
-from sfs.desktop.design.tokens import COLORS, DARK_COLORS, RADIUS, TYPOGRAPHY, detect_system_theme
+from sfs.desktop.design.tokens import (
+    COLORS,
+    DARK_COLORS,
+    RADIUS,
+    TYPOGRAPHY,
+    detect_system_theme,
+    resolve_ui_font_family,
+)
+
+
+def _chevron_down_qss_url(resolved: str) -> str:
+    fname = "chevron_down_dark.svg" if resolved == "dark" else "chevron_down_light.svg"
+    candidates: list[Path] = [Path(__file__).resolve().parent / "fluent_icons" / fname]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.insert(0, Path(meipass) / "sfs" / "desktop" / "design" / "fluent_icons" / fname)
+    for path in candidates:
+        if path.is_file():
+            return path.as_posix()
+    return ""
 
 
 def build_stylesheet(theme: Literal["light", "dark"] | None = None) -> str:
-    """Return the complete SmartVault Fluent 2 / Linear-inspired QSS stylesheet (light or dark)."""
+    """Return the complete SmartVault Apple-inspired monochrome QSS stylesheet (light or dark)."""
     resolved = detect_system_theme() if theme is None else theme
     c = DARK_COLORS if resolved == "dark" else COLORS
     t = TYPOGRAPHY
     r = RADIUS
+    ui_font = f'"{resolve_ui_font_family()}"'
+    chevron_url = _chevron_down_qss_url(resolved)
 
     return f"""
+QWidget {{
+    font-family: {ui_font};
+}}
 QMainWindow, QWidget#MainCentral, QDialog#ConfirmDialog, QDialog#OnboardingDialog {{
     background-color: {c.bg};
     color: {c.text_primary};
-    font-family: {t.font_stack};
+    font-family: {ui_font};
     font-size: {t.body.size_px}px;
     font-weight: {t.body.weight};
+}}
+QWidget#MainCentral {{
+    border: 1px solid {c.border_strong};
+}}
+QWidget#MainCentral[maximized="true"] {{
+    border: none;
 }}
 
 QLabel, QCheckBox {{
@@ -32,18 +64,34 @@ QComboBox {{
     background-color: {c.surface_subtle};
     color: {c.text_primary};
     border: 1px solid {c.border_strong};
-    border-radius: {r.sm}px;
-    padding: 6px 10px;
+    border-radius: {r.md}px;
+    padding: 6px 32px 6px 12px;
 }}
 QComboBox:hover {{
-    border-color: {c.primary};
+    background-color: {c.hover};
+    border-color: {c.primary_border};
+}}
+QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 28px;
+    border: none;
+    background: transparent;
+}}
+QComboBox::down-arrow {{
+    image: url("{chevron_url}");
+    width: 14px;
+    height: 14px;
 }}
 QComboBox QAbstractItemView {{
     background-color: {c.surface};
     color: {c.text_primary};
     border: 1px solid {c.border_strong};
+    border-radius: {r.md}px;
+    padding: 4px;
     selection-background-color: {c.primary_soft};
     selection-color: {c.text_primary};
+    outline: 0;
 }}
 
 QPushButton {{
@@ -64,7 +112,7 @@ QToolTip {{
     border: 1px solid {c.text_primary};
     border-radius: {r.sm}px;
     padding: 6px 10px;
-    font-family: {t.font_stack};
+    font-family: {ui_font};
     font-size: {t.supporting.size_px}px;
 }}
 
@@ -123,6 +171,7 @@ QLabel#BrandTitle {{
     color: {c.text_primary};
     font-size: {t.card_heading.size_px}px;
     font-weight: {t.card_heading.weight};
+    letter-spacing: -0.3px;
 }}
 QPushButton.navBtn {{
     background-color: transparent;
@@ -147,6 +196,7 @@ QPushButton.navBtn:focus {{
 QPushButton.navBtn[active="true"] {{
     background-color: {c.primary_soft};
     border: 1px solid {c.primary_border};
+    border-left: 3px solid {c.primary};
     color: {c.primary};
     font-weight: 600;
 }}
@@ -164,6 +214,51 @@ QLabel#BreadcrumbRoot {{
     color: {c.text_secondary};
     font-size: 13px;
     font-weight: 400;
+}}
+QLabel#SidebarStatusDot {{
+    background-color: {c.success};
+    border-radius: 4px;
+}}
+QLabel#MeterCheckBadge {{
+    background-color: {c.success_soft};
+    border: 1px solid {c.success_border};
+    color: {c.success};
+    border-radius: 13px;
+    font-size: 13px;
+    font-weight: 700;
+}}
+QFrame#UnifiedSearchBar {{
+    background-color: {c.surface};
+    border: 1px solid {c.border_strong};
+    border-radius: {r.md}px;
+}}
+QFrame#UnifiedSearchBar:hover {{
+    border-color: {c.primary_border};
+}}
+QLineEdit#UnifiedSearchInput {{
+    background-color: transparent;
+    border: none;
+    color: {c.text_primary};
+    font-size: 14px;
+    padding: 6px 4px;
+}}
+QPushButton#SearchClearBtn {{
+    background-color: transparent;
+    border: none;
+    border-radius: 13px;
+    padding: 0px;
+}}
+QPushButton#SearchClearBtn:hover {{
+    background-color: {c.hover};
+}}
+QFrame#QuickIndexBar {{
+    background-color: {c.surface};
+    border: 1px solid {c.border};
+    border-radius: {r.md}px;
+}}
+QFrame#QuickIndexBar[dragActive="true"] {{
+    background-color: {c.primary_soft};
+    border: 2px solid {c.primary};
 }}
 QFrame#FeedbackHost {{
     background-color: transparent;
@@ -189,10 +284,40 @@ QLabel#MeterCounts {{
     font-weight: 600;
 }}
 
-/* --- Top Navigation Bar --- */
+/* --- Unified Top Navigation & Window Control Bar --- */
 QFrame#TopBar {{
-    background-color: {c.surface};
-    border-bottom: 1px solid {c.border};
+    background-color: {c.bg};
+    border-bottom: none;
+}}
+QFrame#TopBarDivider {{
+    background-color: {c.border};
+    max-width: 1px;
+    min-width: 1px;
+    margin: 10px 4px;
+}}
+QPushButton.winCtrlBtn {{
+    background-color: transparent;
+    border: none;
+    border-radius: {r.sm}px;
+    padding: 0px;
+}}
+QPushButton.winCtrlBtn:hover {{
+    background-color: {c.hover};
+}}
+QPushButton.winCtrlBtn:pressed {{
+    background-color: {c.pressed};
+}}
+QPushButton#WinCloseBtn {{
+    background-color: transparent;
+    border: none;
+    border-radius: {r.sm}px;
+    padding: 0px;
+}}
+QPushButton#WinCloseBtn:hover {{
+    background-color: #E81123;
+}}
+QPushButton#WinCloseBtn:pressed {{
+    background-color: #C50F1F;
 }}
 QPushButton.topIconBtn, QPushButton.iconBtn {{
     background-color: transparent;
@@ -309,6 +434,7 @@ QLabel#PageTitle {{
     color: {c.text_primary};
     font-size: {t.page_title.size_px}px;
     font-weight: {t.page_title.weight};
+    letter-spacing: -0.6px;
 }}
 QLabel#PageSubtitle {{
     color: {c.text_secondary};
@@ -319,6 +445,7 @@ QLabel#SectionHeading {{
     color: {c.text_primary};
     font-size: {t.section_heading.size_px}px;
     font-weight: {t.section_heading.weight};
+    letter-spacing: -0.25px;
 }}
 QLabel.bodyText {{
     color: {c.text_body_muted};
@@ -386,6 +513,17 @@ QFrame.emptyState {{
     background-color: {c.surface_subtle};
     border: 1px solid {c.border};
     border-radius: {r.card}px;
+}}
+QLabel#EmptyStateTitle {{
+    color: {c.text_primary};
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.25px;
+}}
+QLabel#EmptyStateDesc {{
+    color: {c.text_secondary};
+    font-size: 14px;
+    font-weight: 400;
 }}
 
 /* --- Standard Buttons (36-40px height, clear hover/pressed/focus/disabled) --- */

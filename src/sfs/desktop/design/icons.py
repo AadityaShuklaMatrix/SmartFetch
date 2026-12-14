@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
+import sys
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
@@ -10,44 +12,80 @@ from PySide6.QtSvg import QSvgRenderer
 
 from sfs.desktop.design.tokens import COLORS, DIMS
 
-# Consistent 24x24 Fluent 2 Regular vector paths (1.75px rounded strokes, zero emojis)
+# Refined Apple SF Symbols / Lucide-inspired 24x24 minimalist vector icon palette (1.65px strokes)
 _ICON_PATHS: dict[str, str] = {
     # Navigation
     "home": (
-        '<path d="M3 10.5L12 3l9 7.5"/>'
-        '<path d="M5.5 9.5V19a1.5 1.5 0 0 0 1.5 1.5h3.5v-5.5a1.5 1.5 0 0 1 1.5-1.5h0a1.5 1.5 0 0 1 1.5 1.5v5.5H17a1.5 1.5 0 0 0 1.5-1.5V9.5"/>'
+        '<path d="M3 10.5L12 3.5l9 7"/>'
+        '<path d="M5 9.2V19a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19V9.2"/>'
     ),
     "search": (
-        '<circle cx="10.5" cy="10.5" r="6.5"/>'
-        '<path d="M15.5 15.5L20.5 20.5"/>'
+        '<circle cx="11" cy="11" r="7"/>'
+        '<path d="M20 20l-3.8-3.8"/>'
     ),
     "document": (
-        '<path d="M6.5 3h7.5L19 8v11.5A1.5 1.5 0 0 1 17.5 21h-11A1.5 1.5 0 0 1 5 19.5v-15A1.5 1.5 0 0 1 6.5 3z"/>'
-        '<path d="M14 3v5h5"/>'
-        '<path d="M8.5 12h7M8.5 15.5h5"/>'
+        '<path d="M6 3.5h8l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 19V5A1.5 1.5 0 0 1 6.5 3.5z"/>'
+        '<path d="M14 3.5V8h4"/>'
+        '<path d="M8.5 12.5h7M8.5 16h4.5"/>'
     ),
     "image": (
-        '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/>'
-        '<circle cx="8.5" cy="9.5" r="1.5"/>'
-        '<path d="M4.5 17.5l4.8-4.8a1.2 1.2 0 0 1 1.7 0l2.2 2.2 2.1-2.1a1.2 1.2 0 0 1 1.7 0l2.5 2.7"/>'
+        '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/>'
+        '<circle cx="9" cy="9.5" r="1.4"/>'
+        '<path d="M4.5 17.5l4.5-4.5a1.2 1.2 0 0 1 1.7 0l2.3 2.3 1.8-1.8a1.2 1.2 0 0 1 1.7 0l3 3"/>'
     ),
     "collections": (
-        '<rect x="3.5" y="4" width="7" height="7" rx="1.8"/>'
-        '<rect x="13.5" y="4" width="7" height="7" rx="1.8"/>'
-        '<rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/>'
-        '<rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>'
+        '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/>'
+        '<rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/>'
+        '<rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/>'
+        '<rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>'
     ),
     "folder_watch": (
-        '<path d="M3 7.5A2 2 0 0 1 5 5.5h4.2l2 2H19a2 2 0 0 1 2 2V13"/>'
-        '<path d="M3 9.5v7A2 2 0 0 0 5 18.5h7"/>'
-        '<circle cx="16.5" cy="16.5" r="3.2"/>'
-        '<path d="M19 19l2 2"/>'
+        '<path d="M3.5 7A2 2 0 0 1 5.5 5h4l2 2.2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7z"/>'
     ),
     "organize": (
         '<path d="M4 7h16M4 12h16M4 17h16"/>'
         '<circle cx="9" cy="7" r="2" fill="{bg}"/>'
         '<circle cx="15" cy="12" r="2" fill="{bg}"/>'
         '<circle cx="11" cy="17" r="2" fill="{bg}"/>'
+    ),
+    "settings": (
+        '<circle cx="12" cy="12" r="3"/>'
+        '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'
+    ),
+    "sun": (
+        '<circle cx="12" cy="12" r="4"/>'
+        '<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'
+    ),
+    "moon": (
+        '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'
+    ),
+    "help_circle": (
+        '<circle cx="12" cy="12" r="9"/>'
+        '<path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/>'
+        '<circle cx="12" cy="17" r="0.6" fill="currentColor"/>'
+    ),
+    "folder_plus": (
+        '<path d="M3 7.5A2 2 0 0 1 5 5.5h4.2l2 2H19a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7.5z"/>'
+        '<path d="M12 11v5M9.5 13.5h5"/>'
+    ),
+    "x_close": (
+        '<path d="M18 6L6 18M6 6l12 12"/>'
+    ),
+    "win_minimize": (
+        '<path d="M5 12h14"/>'
+    ),
+    "win_maximize": (
+        '<rect x="5" y="5" width="14" height="14" rx="1.5"/>'
+    ),
+    "win_restore": (
+        '<rect x="5" y="8" width="11" height="11" rx="1.5"/>'
+        '<path d="M8 8V6.5A1.5 1.5 0 0 1 9.5 5h8A1.5 1.5 0 0 1 19 6.5v8a1.5 1.5 0 0 1-1.5 1.5H16"/>'
+    ),
+    "win_close": (
+        '<path d="M6 6l12 12M18 6L6 18"/>'
+    ),
+    "check": (
+        '<path d="M5 12.5l4.5 4.5L19 7.5"/>'
     ),
     "ocr": (
         '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8"/>'
@@ -58,10 +96,10 @@ _ICON_PATHS: dict[str, str] = {
     ),
     # Actions & Navigation Controls
     "arrow_left": (
-        '<path d="M15 5l-7 7 7 7"/>'
+        '<path d="M14.5 6.5L9 12l5.5 5.5"/>'
     ),
     "arrow_right": (
-        '<path d="M9 5l7 7-7 7"/>'
+        '<path d="M9.5 6.5L15 12l-5.5 5.5"/>'
     ),
     "folder": (
         '<path d="M3 7.5A2 2 0 0 1 5 5.5h4.2l2 2H19a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9.5z"/>'
@@ -108,16 +146,14 @@ _ICON_PATHS: dict[str, str] = {
         '<path d="M15.5 15.5L20.5 20.5M7.5 10.5h6"/>'
     ),
     "list_view": (
-        '<path d="M8.5 7h11.5M8.5 12h11.5M8.5 17h11.5"/>'
-        '<circle cx="4.5" cy="7" r="1"/>'
-        '<circle cx="4.5" cy="12" r="1"/>'
-        '<circle cx="4.5" cy="17" r="1"/>'
+        '<path d="M8 7h12M8 12h12M8 17h12"/>'
+        '<path d="M4 7h.01M4 12h.01M4 17h.01"/>'
     ),
     "grid_view": (
-        '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/>'
-        '<rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/>'
-        '<rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/>'
-        '<rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>'
+        '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/>'
+        '<rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/>'
+        '<rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/>'
+        '<rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>'
     ),
     "filter": (
         '<path d="M4 6h16M7 12h10M10 18h4"/>'
@@ -180,12 +216,33 @@ def available_icon_names() -> tuple[str, ...]:
     return tuple(sorted(_ICON_PATHS.keys()))
 
 
+@lru_cache(maxsize=128)
+def _load_fluent_svg_template(canonical: str) -> str | None:
+    """Load an official Microsoft Fluent UI System Icon SVG from bundled fluent_icons/."""
+    candidates: list[Path] = [Path(__file__).resolve().parent / "fluent_icons" / f"{canonical}.svg"]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.insert(0, Path(meipass) / "sfs" / "desktop" / "design" / "fluent_icons" / f"{canonical}.svg")
+    for path in candidates:
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+    return None
+
+
 def _build_svg(name: str, color: str, bg_fill: str = "#FFFFFF") -> bytes:
     canonical = _ICON_ALIASES.get(name, name)
+    template = _load_fluent_svg_template(canonical)
+    if template is not None:
+        tinted = (
+            template.replace('fill="#212121"', f'fill="{color}"')
+            .replace('fill="#000000"', f'fill="{color}"')
+            .replace('fill="currentColor"', f'fill="{color}"')
+        )
+        return tinted.encode("utf-8")
     body = _ICON_PATHS.get(canonical, _ICON_PATHS["document"]).replace("{bg}", bg_fill)
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
-        f'fill="none" stroke="{color}" stroke-width="1.75" '
+        f'fill="none" stroke="{color}" stroke-width="1.65" '
         f'stroke-linecap="round" stroke-linejoin="round">{body}</svg>'
     )
     return svg.encode("utf-8")

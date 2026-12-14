@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 import sys
 from typing import Literal
 
@@ -12,35 +13,35 @@ from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 
 @dataclass(frozen=True)
 class ColorTokens:
-    """Reusable Fluent 2 / Linear-inspired light colour tokens (zero purple)."""
+    """Monochrome Black / Grey / White light colour tokens."""
 
-    # Brand / interactive
-    primary: str = "#2563EB"
-    primary_hover: str = "#1D4ED8"
-    primary_pressed: str = "#1E40AF"
-    primary_soft: str = "#EFF6FF"
-    primary_border: str = "#BFDBFE"
-    primary_disabled: str = "#93C5FD"
-    focus_ring: str = "#2563EB"
+    # Brand / interactive (Apple-style Obsidian Black)
+    primary: str = "#18181B"
+    primary_hover: str = "#27272A"
+    primary_pressed: str = "#09090B"
+    primary_soft: str = "#EFEFF1"
+    primary_border: str = "#A1A1AA"
+    primary_disabled: str = "#D4D4D8"
+    focus_ring: str = "#18181B"
 
     # Surfaces
-    bg: str = "#F8FAFC"           # Application background
-    sidebar: str = "#F1F5F9"      # Navigation rail surface
+    bg: str = "#FAFAFA"           # Application background
+    sidebar: str = "#F4F4F5"      # Navigation rail surface
     surface: str = "#FFFFFF"      # Cards, dialogs, elevated panels
-    surface_subtle: str = "#F8FAFC"
-    hover: str = "#F1F5F9"
-    pressed: str = "#E2E8F0"
+    surface_subtle: str = "#F4F4F5"
+    hover: str = "#ECECEF"
+    pressed: str = "#E4E4E7"
 
     # Text
-    text_primary: str = "#111827"
-    text_secondary: str = "#64748B"
-    text_body_muted: str = "#475569"
+    text_primary: str = "#09090B"
+    text_secondary: str = "#71717A"
+    text_body_muted: str = "#3F3F46"
     text_on_primary: str = "#FFFFFF"
-    text_disabled: str = "#94A3B8"
+    text_disabled: str = "#A1A1AA"
 
     # Borders
-    border: str = "#E2E8F0"
-    border_strong: str = "#CBD5E1"
+    border: str = "#E4E4E7"
+    border_strong: str = "#D4D4D8"
 
     # Semantic status
     success: str = "#15803D"
@@ -66,17 +67,17 @@ class TypeStyle:
 
 @dataclass(frozen=True)
 class TypographyTokens:
-    """Segoe UI Variable typography hierarchy."""
+    """Apple UI typography hierarchy (SF Pro on macOS / bundled Inter optical twin on Windows)."""
 
-    font_stack: str = '"Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", sans-serif'
-    mono_stack: str = '"Cascadia Mono", "Consolas", monospace'
+    font_stack: str = '"SF Pro Text", "SF Pro Display", "Inter", "Segoe UI Variable Text", "Segoe UI", sans-serif'
+    mono_stack: str = '"SF Mono", "Cascadia Mono", "Consolas", monospace'
 
-    page_title: TypeStyle = TypeStyle(size_px=28, weight=600, line_height_px=36)
-    section_heading: TypeStyle = TypeStyle(size_px=18, weight=600, line_height_px=24)
-    card_heading: TypeStyle = TypeStyle(size_px=15, weight=600, line_height_px=22)
+    page_title: TypeStyle = TypeStyle(size_px=28, weight=600, line_height_px=34)
+    section_heading: TypeStyle = TypeStyle(size_px=17, weight=600, line_height_px=22)
+    card_heading: TypeStyle = TypeStyle(size_px=15, weight=600, line_height_px=21)
     body: TypeStyle = TypeStyle(size_px=14, weight=400, line_height_px=20)
-    supporting: TypeStyle = TypeStyle(size_px=12, weight=400, line_height_px=18)
-    button: TypeStyle = TypeStyle(size_px=14, weight=500, line_height_px=20)
+    supporting: TypeStyle = TypeStyle(size_px=12, weight=400, line_height_px=17)
+    button: TypeStyle = TypeStyle(size_px=13, weight=500, line_height_px=19)
 
 
 @dataclass(frozen=True)
@@ -146,44 +147,70 @@ def detect_system_theme() -> Literal["light", "dark"]:
 
 
 DARK_COLORS = ColorTokens(
-    primary="#3B82F6",
-    primary_hover="#60A5FA",
-    primary_pressed="#2563EB",
-    primary_soft="#172554",
-    primary_border="#1D4ED8",
-    primary_disabled="#1E3A8A",
-    focus_ring="#60A5FA",
-    bg="#0B1120",
-    sidebar="#0F172A",
-    surface="#111827",
-    surface_subtle="#1E293B",
-    hover="#1E293B",
-    pressed="#334155",
-    text_primary="#F8FAFC",
-    text_secondary="#94A3B8",
-    text_body_muted="#CBD5E1",
-    text_on_primary="#FFFFFF",
-    text_disabled="#64748B",
-    border="#1E293B",
-    border_strong="#334155",
-    success="#4ADE80",
-    success_soft="#052E16",
-    success_border="#166534",
+    primary="#F4F4F5",
+    primary_hover="#FFFFFF",
+    primary_pressed="#D4D4D8",
+    primary_soft="#1F1F24",
+    primary_border="#52525B",
+    primary_disabled="#3F3F46",
+    focus_ring="#E4E4E7",
+    bg="#09090B",
+    sidebar="#0E0E11",
+    surface="#141417",
+    surface_subtle="#1B1B1F",
+    hover="#222227",
+    pressed="#2C2C33",
+    text_primary="#FAFAFA",
+    text_secondary="#A1A1AA",
+    text_body_muted="#D4D4D8",
+    text_on_primary="#09090B",
+    text_disabled="#63636B",
+    border="#26262B",
+    border_strong="#383840",
+    success="#22C55E",
+    success_soft="#0F2417",
+    success_border="#1E4D30",
     warning="#FBBF24",
-    warning_soft="#451A03",
-    warning_border="#92400E",
+    warning_soft="#261E0A",
+    warning_border="#5C4412",
     error="#F87171",
     error_text="#FCA5A5",
-    error_soft="#450A0A",
-    error_border="#991B1B",
+    error_soft="#2D1214",
+    error_border="#6B2024",
 )
+
+_FONTS_LOADED = False
+
+
+def load_bundled_ui_fonts() -> None:
+    """Register bundled SF Pro Text / UI fonts with Qt once a QGuiApplication exists."""
+    global _FONTS_LOADED
+    if _FONTS_LOADED or QGuiApplication.instance() is None:
+        return
+    try:
+        candidates: list[Path] = [Path(__file__).resolve().parent / "fonts"]
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.insert(0, Path(meipass) / "sfs" / "desktop" / "design" / "fonts")
+        for font_dir in candidates:
+            if font_dir.is_dir():
+                for ext in ("*.otf", "*.ttf"):
+                    for font_file in sorted(font_dir.glob(ext)):
+                        QFontDatabase.addApplicationFont(str(font_file))
+                _FONTS_LOADED = True
+                return
+    except Exception:
+        pass
 
 
 def resolve_ui_font_family() -> str:
-    """Return the best available Windows UI font (Segoe UI Variable on Win11, fallback Segoe UI)."""
+    """Return SF Pro Text / Display if available, falling back to Segoe UI."""
+    if QGuiApplication.instance() is None:
+        return "SF Pro Text"
+    load_bundled_ui_fonts()
     try:
         families = set(QFontDatabase.families())
-        for candidate in ("Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI"):
+        for candidate in ("SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "Segoe UI"):
             if candidate in families:
                 return candidate
     except Exception:

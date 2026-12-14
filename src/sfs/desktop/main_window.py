@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
+import sys
 
-from PySide6.QtCore import QTimer
-from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QFont, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -34,6 +36,7 @@ from sfs.desktop.design import (
     StatusBadge,
     build_stylesheet,
     detect_system_theme,
+    fluent_icon,
     fluent_pixmap,
     make_app_icon,
 )
@@ -41,6 +44,7 @@ from sfs.desktop.views.find_view import FindView
 from sfs.desktop.views.folders_view import FoldersView
 from sfs.desktop.views.home_view import HomeView
 from sfs.desktop.views.settings_view import SettingsView
+from sfs.desktop.design.tokens import load_bundled_ui_fonts, resolve_ui_font_family
 from sfs.desktop.workers import IdleModelManager
 
 logger = logging.getLogger(__name__)
@@ -52,20 +56,87 @@ _PAGE_TITLES: dict[str, str] = {
     "settings": "Settings",
 }
 
-# (key, label, fluent icon) grouped into navigation sections; a str entry starts a new labelled group
+# Clean 4-item sidebar navigation (no cluttered section headers)
 _NAV_LAYOUT: list[tuple[str, str, str] | str] = [
     ("home", "Home", "home"),
-    "Library",
     ("collections", "Collections", "collections"),
-    "Manage",
     ("folders", "Folder Watch", "folder_watch"),
-    ("settings", "Settings", "organize"),
+    ("settings", "Settings", "settings"),
 ]
 
 SIDEBAR_WIDTH = 224
 SIDEBAR_COMPACT_WIDTH = 64
 COMPACT_BREAKPOINT = 1000
 FEEDBACK_TIMEOUT_MS = 5000
+
+_WM_NCHITTEST = 0x0084
+_HTLEFT = 10
+_HTRIGHT = 11
+_HTTOP = 12
+_HTTOPLEFT = 13
+_HTTOPRIGHT = 14
+_HTBOTTOM = 15
+_HTBOTTOMLEFT = 16
+_HTBOTTOMRIGHT = 17
+_RESIZE_BORDER_PX = 6
+
+if sys.platform == "win32":
+    from ctypes import wintypes as _wintypes
+
+    _user32 = ctypes.WinDLL("user32", use_last_error=True)
+    _user32.GetWindowRect.argtypes = [_wintypes.HWND, ctypes.POINTER(_wintypes.RECT)]
+    _user32.GetWindowRect.restype = _wintypes.BOOL
+else:
+    _wintypes = None
+    _user32 = None
+
+
+class _DraggableBar(QFrame):
+    """Top bar / brand header that lets users drag to move and double-click to maximize."""
+
+    def __init__(self, window: SmartVaultWindow, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._win = window
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            handle = self._win.windowHandle()
+            if handle is not None and handle.startSystemMove():
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._win._toggle_maximize()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
+class _WinCloseButton(QPushButton):
+    """Window close button that switches its X icon to crisp white on red hover."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self._normal_color = DARK_COLORS.text_secondary
+        self.setObjectName("WinCloseBtn")
+        self.setFixedSize(36, 30)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setToolTip("Close")
+        self.setAccessibleName("Close window")
+
+    def set_icon_color(self, color: str) -> None:
+        self._normal_color = color
+        self.setIcon(fluent_icon("win_close", color=color, size=14))
+
+    def enterEvent(self, event) -> None:
+        self.setIcon(fluent_icon("win_close", color="#FFFFFF", size=14))
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.setIcon(fluent_icon("win_close", color=self._normal_color, size=14))
+        super().leaveEvent(event)
 
 
 class _PhasePlaceholderView(QWidget):
@@ -127,13 +198,25 @@ class SmartVaultWindow(QMainWindow):
         self._doc_count = 0
 
         self.setWindowTitle(APP_NAME)
+        load_bundled_ui_fonts()
+        app = QGuiApplication.instance()
+        if app is not None:
+            app.setFont(QFont(resolve_ui_font_family()))
         self.setWindowIcon(make_app_icon())
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowMinMaxButtonsHint
+            | Qt.WindowType.WindowSystemMenuHint
+        )
         self.setMinimumSize(880, 560)
         self._apply_initial_geometry()
         self.setStyleSheet(build_stylesheet())
 
         central = QWidget()
         central.setObjectName("MainCentral")
+        central.setProperty("maximized", False)
+        self._central = central
         self.setCentralWidget(central)
 
         root_layout = QHBoxLayout(central)
@@ -247,19 +330,22 @@ class SmartVaultWindow(QMainWindow):
         sb_lay.setSpacing(SPACE.xs)
         self._sidebar_layout = sb_lay
 
-        brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(SPACE.sm, 0, SPACE.sm, SPACE.md)
+        brand_bar = _DraggableBar(self)
+        brand_bar.setStyleSheet("background: transparent; border: none;")
+        brand_row = QHBoxLayout(brand_bar)
+        brand_row.setContentsMargins(SPACE.sm, 2, SPACE.sm, SPACE.lg)
         brand_row.setSpacing(SPACE.sm + 2)
         brand_icon = QLabel()
-        brand_icon.setPixmap(make_app_icon().pixmap(24, 24))
+        brand_icon.setPixmap(make_app_icon().pixmap(28, 28))
         brand_icon.setAccessibleName(f"{APP_NAME} logo")
         self._brand_title = QLabel(APP_NAME)
         self._brand_title.setObjectName("BrandTitle")
         brand_row.addWidget(brand_icon)
         brand_row.addWidget(self._brand_title)
         brand_row.addStretch(1)
-        sb_lay.addLayout(brand_row)
+        sb_lay.addWidget(brand_bar)
 
+        self._folders_status_dot: QLabel | None = None
         for entry in _NAV_LAYOUT:
             if isinstance(entry, str):
                 sb_lay.addSpacing(SPACE.md)
@@ -272,53 +358,71 @@ class SmartVaultWindow(QMainWindow):
             key, label, icon_name = entry
             btn = NavItemButton(label, icon_name, accessible_name=f"{label} page")
             btn.clicked.connect(lambda _checked=False, k=key: self.navigate_to(k))
+            if key == "folders":
+                dot = QLabel(btn)
+                dot.setObjectName("SidebarStatusDot")
+                dot.setFixedSize(8, 8)
+                dot.move(SIDEBAR_WIDTH - 46, 16)
+                self._folders_status_dot = dot
             sb_lay.addWidget(btn)
             self._nav_buttons[key] = (btn, icon_name)
 
         sb_lay.addStretch(1)
 
-        # Indexed library meter at the bottom of the sidebar
+        # Bottom status & indexed library card matching the reference UI
         meter = QFrame()
         meter.setObjectName("SidebarMeter")
-        m_lay = QVBoxLayout(meter)
-        m_lay.setContentsMargins(SPACE.md, SPACE.sm + 2, SPACE.md, SPACE.sm + 2)
-        m_lay.setSpacing(2)
-        m_title = QLabel("Indexed library")
-        m_title.setObjectName("MeterTitle")
+        m_row = QHBoxLayout(meter)
+        m_row.setContentsMargins(SPACE.md, SPACE.sm + 2, SPACE.md, SPACE.sm + 2)
+        m_row.setSpacing(SPACE.sm + 2)
+        self._meter_badge = QLabel()
+        self._meter_badge.setObjectName("MeterCheckBadge")
+        self._meter_badge.setFixedSize(26, 26)
+        self._meter_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._meter_badge.setPixmap(fluent_pixmap("check", color=COLORS.success, size=14))
+        m_row.addWidget(self._meter_badge)
+        m_text = QVBoxLayout()
+        m_text.setContentsMargins(0, 0, 0, 0)
+        m_text.setSpacing(1)
+        self._meter_title = QLabel("Indexing up to date")
+        self._meter_title.setObjectName("MeterTitle")
         self._meter_counts = QLabel("0 photos • 0 docs")
         self._meter_counts.setObjectName("MeterCounts")
         self._meter_counts.setWordWrap(True)
-        m_lay.addWidget(m_title)
-        m_lay.addWidget(self._meter_counts)
+        m_text.addWidget(self._meter_title)
+        m_text.addWidget(self._meter_counts)
+        m_row.addLayout(m_text, 1)
         self._meter = meter
         sb_lay.addWidget(meter)
         return sidebar
 
     def _build_top_bar(self) -> QFrame:
-        top_bar = QFrame()
+        top_bar = _DraggableBar(self)
         top_bar.setObjectName("TopBar")
-        top_bar.setFixedHeight(56)
+        top_bar.setFixedHeight(44)
         tb_lay = QHBoxLayout(top_bar)
-        tb_lay.setContentsMargins(SPACE.lg, SPACE.sm + 2, SPACE.lg, SPACE.sm + 2)
+        tb_lay.setContentsMargins(SPACE.lg, SPACE.xs, SPACE.sm, SPACE.xs)
         tb_lay.setSpacing(SPACE.xs)
 
-        self._btn_back = IconButton("arrow_left", "Back (Alt+Left)", size=36)
+        self._btn_back = IconButton("arrow_left", "Back (Alt+Left)", size=32)
         self._btn_back.setAccessibleName("Back")
         self._btn_back.clicked.connect(self.go_back)
-        self._btn_fwd = IconButton("arrow_right", "Forward (Alt+Right)", size=36)
+        self._btn_fwd = IconButton("arrow_right", "Forward (Alt+Right)", size=32)
         self._btn_fwd.setAccessibleName("Forward")
         self._btn_fwd.clicked.connect(self.go_forward)
 
         crumb_box = QFrame()
         crumb_box.setObjectName("BreadcrumbBox")
-        crumb_box.setMinimumHeight(36)
+        crumb_box.setStyleSheet("QFrame#BreadcrumbBox { background: transparent; border: none; }")
+        crumb_box.setMinimumHeight(32)
         c_lay = QHBoxLayout(crumb_box)
-        c_lay.setContentsMargins(SPACE.md, SPACE.xs, SPACE.md, SPACE.xs)
+        c_lay.setContentsMargins(SPACE.sm, 0, SPACE.sm, 0)
         c_lay.setSpacing(SPACE.sm)
         root_lbl = QLabel(APP_NAME)
         root_lbl.setObjectName("BreadcrumbRoot")
         chevron = QLabel()
         chevron.setPixmap(fluent_pixmap("arrow_right", color=COLORS.text_secondary, size=12))
+        self._crumb_chevron = chevron
         self._crumb_lbl = QLabel("Home")
         self._crumb_lbl.setObjectName("BreadcrumbText")
         self._crumb_lbl.setAccessibleName("Current page")
@@ -328,17 +432,17 @@ class SmartVaultWindow(QMainWindow):
         c_lay.addStretch(1)
 
         self._status_pill = StatusBadge("Warming up...", state="loading")
-        self._theme_btn = QPushButton("Theme")
+        self._theme_btn = QPushButton("")
         self._theme_btn.setObjectName("AboutVersionButton")
-        self._theme_btn.setFixedHeight(32)
+        self._theme_btn.setFixedSize(32, 32)
         self._theme_btn.setToolTip("Switch between Light and Dark mode (follows Windows theme by default)")
         self._theme_btn.setAccessibleName("Toggle theme")
         self._theme_btn.clicked.connect(self.toggle_theme)
 
-        self._guide_btn = QPushButton("Guide")
+        self._guide_btn = QPushButton("")
         self._guide_btn.setObjectName("AboutVersionButton")
-        self._guide_btn.setFixedHeight(32)
-        self._guide_btn.setToolTip(f"Open {APP_NAME} Quick-Start Tutorial")
+        self._guide_btn.setFixedSize(32, 32)
+        self._guide_btn.setToolTip(f"Open {APP_NAME} Visual Guide")
         self._guide_btn.setAccessibleName("Open tutorial guide")
         self._guide_btn.clicked.connect(self.show_onboarding_dialog)
 
@@ -349,16 +453,114 @@ class SmartVaultWindow(QMainWindow):
         self._about_btn.setAccessibleName(f"About {APP_NAME}")
         self._about_btn.clicked.connect(self.show_about_dialog)
 
+        # Unified native-style window controls (Minimize / Maximize-Restore / Close)
+        win_divider = QFrame()
+        win_divider.setObjectName("TopBarDivider")
+        win_divider.setFixedHeight(22)
+
+        self._btn_minimize = QPushButton("")
+        self._btn_minimize.setProperty("class", "winCtrlBtn")
+        self._btn_minimize.setFixedSize(36, 30)
+        self._btn_minimize.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._btn_minimize.setToolTip("Minimize")
+        self._btn_minimize.setAccessibleName("Minimize window")
+        self._btn_minimize.clicked.connect(self.showMinimized)
+
+        self._btn_maximize = QPushButton("")
+        self._btn_maximize.setProperty("class", "winCtrlBtn")
+        self._btn_maximize.setFixedSize(36, 30)
+        self._btn_maximize.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._btn_maximize.setToolTip("Maximize")
+        self._btn_maximize.setAccessibleName("Maximize window")
+        self._btn_maximize.clicked.connect(self._toggle_maximize)
+
+        self._btn_close = _WinCloseButton()
+        self._btn_close.clicked.connect(self.close)
+
         tb_lay.addWidget(self._btn_back)
         tb_lay.addWidget(self._btn_fwd)
-        tb_lay.addSpacing(SPACE.sm)
+        tb_lay.addSpacing(SPACE.xs)
         tb_lay.addWidget(crumb_box, 1)
         tb_lay.addSpacing(SPACE.sm)
         tb_lay.addWidget(self._status_pill)
         tb_lay.addWidget(self._theme_btn)
         tb_lay.addWidget(self._guide_btn)
         tb_lay.addWidget(self._about_btn)
+        tb_lay.addSpacing(SPACE.xs)
+        tb_lay.addWidget(win_divider)
+        tb_lay.addWidget(self._btn_minimize)
+        tb_lay.addWidget(self._btn_maximize)
+        tb_lay.addWidget(self._btn_close)
         return top_bar
+
+    def _toggle_maximize(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def _update_window_ctrl_icons(self) -> None:
+        resolved = getattr(self, "_resolved_theme", "dark")
+        c = DARK_COLORS if resolved == "dark" else COLORS
+        self._btn_minimize.setIcon(fluent_icon("win_minimize", color=c.text_secondary, size=14))
+        is_max = self.isMaximized()
+        self._btn_maximize.setIcon(
+            fluent_icon("win_restore" if is_max else "win_maximize", color=c.text_secondary, size=14)
+        )
+        self._btn_maximize.setToolTip("Restore" if is_max else "Maximize")
+        self._btn_maximize.setAccessibleName("Restore window" if is_max else "Maximize window")
+        self._btn_close.set_icon_color(c.text_secondary)
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            is_max = self.isMaximized()
+            if hasattr(self, "_central"):
+                self._central.setProperty("maximized", is_max)
+                self._central.style().unpolish(self._central)
+                self._central.style().polish(self._central)
+            if hasattr(self, "_btn_maximize"):
+                self._update_window_ctrl_icons()
+
+    def nativeEvent(self, eventType, message):
+        """Enable smooth native Windows edge/corner resizing on the frameless window."""
+        if (
+            _user32 is not None
+            and _wintypes is not None
+            and not self.isMaximized()
+            and os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen"
+        ):
+            try:
+                msg = _wintypes.MSG.from_address(int(message))
+                if msg.message == _WM_NCHITTEST:
+                    rect = _wintypes.RECT()
+                    if _user32.GetWindowRect(msg.hWnd, ctypes.byref(rect)):
+                        x = ctypes.c_short(msg.lParam & 0xFFFF).value
+                        y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
+                        border = max(_RESIZE_BORDER_PX, int(_RESIZE_BORDER_PX * self.devicePixelRatioF()))
+                        left = x < rect.left + border
+                        right = x >= rect.right - border
+                        top = y < rect.top + border
+                        bottom = y >= rect.bottom - border
+                        if top and left:
+                            return True, _HTTOPLEFT
+                        if top and right:
+                            return True, _HTTOPRIGHT
+                        if bottom and left:
+                            return True, _HTBOTTOMLEFT
+                        if bottom and right:
+                            return True, _HTBOTTOMRIGHT
+                        if left:
+                            return True, _HTLEFT
+                        if right:
+                            return True, _HTRIGHT
+                        if top:
+                            return True, _HTTOP
+                        if bottom:
+                            return True, _HTBOTTOM
+            except Exception:
+                logger.debug("nativeEvent hit-test skipped", exc_info=True)
+        return super().nativeEvent(eventType, message)
 
     def apply_theme(self, mode: str = "system", *, persist: bool = True) -> str:
         """Apply 'system', 'light', or 'dark' theme and return the resolved theme name."""
@@ -377,7 +579,19 @@ class SmartVaultWindow(QMainWindow):
         )
         for btn in (self._theme_btn, self._guide_btn, self._about_btn):
             btn.setStyleSheet(btn_style)
-        self._theme_btn.setText("Dark" if resolved == "light" else "Light")
+        self._theme_btn.setIcon(fluent_icon("moon" if resolved == "light" else "sun", color=c.text_secondary, size=16))
+        self._guide_btn.setIcon(fluent_icon("help_circle", color=c.text_secondary, size=16))
+        self._meter_badge.setPixmap(fluent_pixmap("check", color=c.success, size=14))
+        self._crumb_chevron.setPixmap(fluent_pixmap("arrow_right", color=c.text_secondary, size=12))
+        self._btn_back.set_theme(resolved)
+        self._btn_fwd.set_theme(resolved)
+        for btn, _icon in self._nav_buttons.values():
+            btn.set_theme(resolved)
+        if hasattr(self, "home_view"):
+            self.home_view.apply_theme(resolved)
+        if hasattr(self, "find_view") and hasattr(self.find_view, "apply_theme"):
+            self.find_view.apply_theme(resolved)
+        self._update_window_ctrl_icons()
         if persist:
             self.container.db.set_meta("ui_theme", self._theme_preference)
         if hasattr(self, "settings_view"):
@@ -481,6 +695,8 @@ class SmartVaultWindow(QMainWindow):
         self._sidebar_layout.setContentsMargins(margin, SPACE.lg, margin, SPACE.lg)
         self._brand_title.setVisible(not compact)
         self._meter.setVisible(not compact)
+        if self._folders_status_dot is not None:
+            self._folders_status_dot.setVisible(not compact)
         for lbl in self._nav_group_labels:
             lbl.setVisible(not compact)
         for btn, _icon in self._nav_buttons.values():
@@ -629,7 +845,7 @@ class SmartVaultWindow(QMainWindow):
     def refresh_counts(self) -> None:
         self._photo_count = self.container.pipeline.get_status().total_indexed_files
         self._doc_count = self.container.doc_pipeline.get_status().total_docs
-        self._meter_counts.setText(f"{self._photo_count} photos • {self._doc_count} docs")
+        self._meter_counts.setText(f"{self._photo_count:,} photos • {self._doc_count:,} docs")
         self._meter.setToolTip(
             f"{self._photo_count} photos in Visual Photo Search, {self._doc_count} documents in Documents."
         )
