@@ -7,7 +7,7 @@ to rebrand the desktop app, installer, and Microsoft Store package in one place.
 
 from __future__ import annotations
 
-__version__ = "1.0.4"
+__version__ = "2.0.0"
 
 APP_NAME = "Smart Fetch"
 APP_EXE_NAME = "SmartFetch"
